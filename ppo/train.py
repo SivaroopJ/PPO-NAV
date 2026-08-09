@@ -1,0 +1,156 @@
+"""PPO training loop.  >>> YOU IMPLEMENT THE MARKED SECTIONS <<<
+
+    python -m ppo.train --config configs/cartpole.yaml --seed 1
+
+Reference: ~/projects/cleanrl/cleanrl/ppo.py @ fe8d8a0
+A working, gymnasium-1.3-patched copy is at reference/ppo_cleanrl_ref.py.
+Maps to ppo.py:129-215 (setup + rollout) and 241-309 (update + logging).
+
+DELIBERATE DIVERGENCES FROM CLEANRL (do not "fix" these to match):
+  1. AutoresetMode.SAME_STEP is passed to SyncVectorEnv (ppo/utils.py).
+  2. Truncation IS bootstrapped; cleanrl sets next_done = terminated OR
+     truncated and zeroes the bootstrap on both.
+  3. Episode logging reads the vector wrapper's infos["episode"] rather than
+     iterating infos["final_info"] — the cleanrl pattern silently logs NOTHING
+     on gymnasium 1.3. See reference/README.md.
+
+The scaffolding (config, env construction, logging, checkpointing) is done. The
+three TODO blocks below are the algorithm. Work through them in order; the
+whole loop is about 60 lines.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from ppo.buffer import RolloutBuffer
+from ppo.config import Args, parse_args
+from ppo.core import ActorCritic, explained_variance
+from ppo.utils import Logger, make_vector_env, save_checkpoint, setup_runtime
+
+
+def train(args: Args) -> Path:
+    device = setup_runtime(args)
+    run_dir = Path("runs") / f"{args.run_name}__{int(__import__('time').time())}"
+    logger = Logger(args, run_dir)
+
+    envs = make_vector_env(args, run_dir.name)
+    obs_shape = envs.single_observation_space.shape
+    n_actions = int(envs.single_action_space.n)
+
+    agent = ActorCritic(int(np.prod(obs_shape)), n_actions).to(device)
+    # eps=1e-5, NOT torch's 1e-8 default. Detail #3 of the 37 -- it matters.
+    optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
+
+    buffer = RolloutBuffer(
+        args.num_steps, args.num_envs, obs_shape, envs.single_action_space.shape, device
+    )
+    rng = np.random.default_rng(args.seed)
+
+    global_step = 0
+    next_obs, _ = envs.reset(seed=args.seed)
+    next_obs = torch.as_tensor(next_obs, dtype=torch.float32, device=device)
+    next_done = torch.zeros(args.num_envs, device=device)
+
+    for iteration in range(1, args.num_iterations + 1):
+        if args.anneal_lr:
+            # cleanrl ppo.py:180-183. Linear decay to zero over the WHOLE run,
+            # which is why a short run spends most of its life at a tiny LR.
+            frac = 1.0 - (iteration - 1.0) / args.num_iterations
+            optimizer.param_groups[0]["lr"] = frac * args.learning_rate
+
+        # ==================================================================
+        # TODO(you) BLOCK 1 — rollout collection.  cleanrl ppo.py:185-215
+        # ==================================================================
+        for step in range(args.num_steps):
+            global_step += args.num_envs
+            #  a. with torch.no_grad(): action, logprob, _, value =
+            #       agent.get_action_and_value(next_obs)
+            #  b. step the envs; next_done = terminations OR truncations
+            #  c. buffer.add(step, obs=next_obs, ..., done=next_done_BEFORE_stepping)
+            #     Careful: obs[step]/dones[step] are the state BEFORE the action.
+            #  d. truncation bootstrap (DIVERGENCE — no cleanrl equivalent):
+            #
+            #       if args.bootstrap_on_truncation:
+            #           trunc_only = np.logical_and(truncations, ~terminations)
+            #           idx = np.nonzero(trunc_only)[0]
+            #           if idx.size:
+            #               fo = np.stack([np.asarray(infos["final_obs"][i], np.float32)
+            #                              for i in idx])
+            #               with torch.no_grad():
+            #                   v_fin = agent.get_value(
+            #                       torch.as_tensor(fo, device=device)).flatten()
+            #               buffer.add_truncation_bootstrap(step, idx, v_fin, args.gamma)
+            #
+            #     infos["final_obs"] exists ONLY under SAME_STEP, is dtype=object,
+            #     and entry i is valid only where infos["_final_obs"][i] is True.
+            #     While debugging, assert infos["_final_obs"][idx].all().
+            #  e. logger.log_step_infos(infos, global_step)
+            raise NotImplementedError("train.py block 1: rollout — cleanrl ppo.py:185-215")
+
+        # ==================================================================
+        # TODO(you) BLOCK 2 — bootstrap + GAE.  cleanrl ppo.py:217-231
+        # ==================================================================
+        #   with torch.no_grad():
+        #       last_value = agent.get_value(next_obs).reshape(-1)
+        #   buffer.compute_returns_and_advantages(
+        #       last_value, next_done, args.gamma, args.gae_lambda)
+        raise NotImplementedError("train.py block 2: GAE — cleanrl ppo.py:217-231")
+
+        # ==================================================================
+        # TODO(you) BLOCK 3 — the update.  cleanrl ppo.py:233-293
+        # ==================================================================
+        clipfracs: list[float] = []
+        for epoch in range(args.update_epochs):
+            for mb in buffer.minibatches(args.num_minibatches, rng):
+                #  - re-evaluate: _, newlogprob, entropy, newvalue =
+                #        agent.get_action_and_value(mb["obs"], mb["actions"].long())
+                #  - logratio = newlogprob - mb["logprobs"];  ratio = logratio.exp()
+                #  - with torch.no_grad(): approx_kl = ((ratio - 1) - logratio).mean()
+                #        (http://joschu.net/blog/kl-approx.html — the k3 estimator;
+                #         it is lower-variance and always >= 0, unlike -logratio)
+                #    clipfracs.append(((ratio - 1).abs() > args.clip_coef).float().mean().item())
+                #  - if args.norm_adv: normalise advantages PER MINIBATCH
+                #  - pg_loss = max(-A*ratio, -A*clamp(ratio, 1-eps, 1+eps)).mean()
+                #  - value loss, clipped if args.clip_vloss (ppo.py:271-282)
+                #  - loss = pg_loss - args.ent_coef * entropy.mean()
+                #                   + args.vf_coef * v_loss
+                #    ^ the entropy SIGN is the classic bug: entropy is a bonus,
+                #      so it is SUBTRACTED from the loss. Flip it and the policy
+                #      collapses to determinism in a few thousand steps.
+                #  - zero_grad, backward, clip_grad_norm_(agent.parameters(),
+                #      args.max_grad_norm), step
+                raise NotImplementedError("train.py block 3: update — cleanrl ppo.py:233-293")
+
+            if args.target_kl is not None and approx_kl > args.target_kl:  # noqa: F821
+                break
+
+        ev = explained_variance(
+            buffer.values.reshape(-1).cpu().numpy(), buffer.returns.reshape(-1).cpu().numpy()
+        )
+        logger.log_update(
+            global_step, iteration,
+            lr=optimizer.param_groups[0]["lr"],
+            policy_loss=pg_loss.item(),        # noqa: F821
+            value_loss=v_loss.item(),          # noqa: F821
+            entropy=entropy.mean().item(),     # noqa: F821
+            approx_kl=approx_kl.item(),        # noqa: F821
+            clipfrac=float(np.mean(clipfracs)),
+            explained_variance=ev,
+        )
+
+    if args.save_model:
+        save_checkpoint(run_dir / "model.pt", agent, args, global_step)
+    envs.close()
+    logger.close()
+    print(f"done: {run_dir}  ({logger.n_episodes} episodes)")
+    return run_dir
+
+
+if __name__ == "__main__":
+    train(parse_args())

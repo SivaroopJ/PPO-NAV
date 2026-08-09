@@ -1,0 +1,29 @@
+# the venv lives outside the project; .venv is a SYMLINK to ~/venvs/ppo-nav.
+# No trailing slash -- that form does not match a symlink and git would track it.
+.venv
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+
+# experiment artifacts
+runs/
+videos/
+wandb/
+*.pt
+*.zip
+*.ckpt
+
+# ...but keep the directory structure visible
+!runs/.gitkeep
+!videos/.gitkeep
+
+# figures are deliverables -> tracked
+!figures/
+!figures/*.png
+
+.DS_Store
+*.swp

@@ -1,0 +1,24 @@
+# The sparse-reward escape hatch. Only reach for this if gridnav_v0 refuses to
+# learn -- at 5x5 it should not be needed (random policy already succeeds 34%
+# of the time, so the signal is there).
+#
+# Potential-based shaping, Phi(s) = -manhattan(agent, goal). Policy-invariant
+# (Ng et al. 1999) PROVIDED shaping_gamma == gamma and Phi(terminal) == 0.
+# ppo/config.py asserts the first; envs/grid_nav.py enforces the second.
+exp_name: ppo_shaped
+env_id: GridNav-v0
+total_timesteps: 500000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 5
+  shaping: true
+  shaping_gamma: 0.99    # MUST equal gamma above

@@ -1,0 +1,24 @@
+# The biggest jump: the goal random-walks every k steps, so the policy CANNOT
+# memorise a fixed target -- it has to condition on the goal plane.
+#
+# Two experiments worth running:
+#   (a) how does performance degrade as goal_move_every decreases (1 = every step)?
+#   (b) does a policy trained on gridnav_v0 (static goal) transfer zero-shot?
+#         python scripts/eval.py --checkpoint runs/GridNav-v0__ppo__1__*/model.pt \
+#             --env.goal-move-every 3 --episodes 500
+exp_name: ppo_moving
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 5
+  goal_move_every: 3

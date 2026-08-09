@@ -1,0 +1,94 @@
+"""SB3 PPO oracle. GIVEN — you do not need to edit this.
+
+    python scripts/train_sb3.py --config configs/gridnav_v0.yaml --seed 1
+    make sb3      # 3 seeds
+
+Why this exists: PLAN.md's core strategy is never to debug a new algorithm and a
+new environment at the same time. SB3's PPO is known-correct, so if SB3 cannot
+learn GridNav, the ENVIRONMENT is broken and no amount of staring at your GAE
+will help. Run this before blaming your own code.
+
+It reads the SAME YAML as ppo/train.py and translates to SB3's parameter names,
+so "identical hyperparameters" is enforced by code rather than by hand.
+
+Two things that make the comparison fair, and are easy to get wrong:
+
+  * SB3's `batch_size` is the MINIBATCH size, not the rollout batch. cleanrl's
+    batch is num_envs*num_steps = 1024, and its minibatch is 1024/4 = 256. Pass
+    256. Passing 1024 silently gives SB3 one giant minibatch and four times
+    fewer gradient steps, which invalidates the whole comparison.
+  * SB3 already bootstraps on truncation (via `terminal_observation`), which is
+    exactly why it is a fair oracle for our `bootstrap_on_truncation=True`.
+    cleanrl does NOT, so cleanrl is not the right yardstick for GridNav.
+
+SB3 uses its own DummyVecEnv with 0.29-style same-step autoreset internally, so
+none of the gymnasium AutoresetMode business applies here.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import torch.nn as nn
+from stable_baselines3 import PPO
+from stable_baselines3.common.env_util import make_vec_env
+from stable_baselines3.common.logger import configure
+
+import envs  # noqa: F401  -- registers GridNav-v0
+from ppo.config import parse_args, save_config
+
+
+def main() -> Path:
+    args = parse_args()
+    run_dir = Path("runs") / f"sb3__{args.env_id}__{args.seed}__{int(time.time())}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    save_config(args, run_dir / "config.yaml")
+
+    env_kwargs = asdict(args.env) if args.env_id.startswith("GridNav") else {}
+    vec_env = make_vec_env(
+        args.env_id, n_envs=args.num_envs, seed=args.seed, env_kwargs=env_kwargs
+    )
+
+    model = PPO(
+        "MlpPolicy",
+        vec_env,
+        seed=args.seed,
+        verbose=1,
+        device="cpu",  # explicit: SB3 warns and downgrades MlpPolicy to CPU anyway
+        n_steps=args.num_steps,  # PER ENV, same meaning as cleanrl's num_steps
+        batch_size=args.batch_size // args.num_minibatches,  # MINIBATCH -- see docstring
+        n_epochs=args.update_epochs,
+        # SB3's schedule takes progress_remaining in [1, 0], matching cleanrl's
+        # frac = 1 - (iteration - 1) / num_iterations.
+        learning_rate=(
+            (lambda p: p * args.learning_rate) if args.anneal_lr else args.learning_rate
+        ),
+        gamma=args.gamma,
+        gae_lambda=args.gae_lambda,
+        clip_range=args.clip_coef,
+        clip_range_vf=args.clip_coef if args.clip_vloss else None,
+        ent_coef=args.ent_coef,
+        vf_coef=args.vf_coef,
+        max_grad_norm=args.max_grad_norm,
+        normalize_advantage=args.norm_adv,
+        target_kl=args.target_kl,
+        # These ARE SB3's defaults, but defaults drift between versions and this
+        # is a comparison -- state them.
+        policy_kwargs=dict(
+            net_arch=dict(pi=[64, 64], vf=[64, 64]),
+            activation_fn=nn.Tanh,
+            ortho_init=True,
+        ),
+    )
+    # csv -> progress.csv, which scripts/plot_curves.py reads.
+    model.set_logger(configure(str(run_dir), ["stdout", "csv", "tensorboard"]))
+    model.learn(total_timesteps=args.total_timesteps, progress_bar=False)
+    model.save(str(run_dir / "model.zip"))
+    print(f"done: {run_dir}")
+    return run_dir
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+# Smoke test: finishes in seconds. Use this to shake out shape errors before
+# spending four minutes on a real run.
+#   python -m ppo.train --config configs/debug.yaml
+exp_name: debug
+env_id: GridNav-v0
+total_timesteps: 4096
+num_envs: 2
+num_steps: 32            # batch 64, minibatch 16
+learning_rate: 2.5e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 2
+num_minibatches: 4
+ent_coef: 0.01
+torch_threads: 2
+save_model: false
+env:
+  size: 5

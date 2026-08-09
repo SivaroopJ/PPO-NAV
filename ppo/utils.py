@@ -1,0 +1,191 @@
+"""Runtime setup, env construction and logging. GIVEN — you do not need to edit this.
+
+Everything here is infrastructure rather than algorithm. Two functions deserve
+your attention anyway, because they are where gymnasium 1.3 differs from the
+cleanrl reference and you cannot derive them from it:
+
+  * `make_vector_env`  -- passes AutoresetMode.SAME_STEP
+  * `Logger.log_step_infos` -- reads the 1.3 dict-of-arrays episode stats
+
+See reference/README.md for why both are necessary.
+"""
+
+from __future__ import annotations
+
+import csv
+import os
+import random
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+import torch
+from gymnasium.vector import AutoresetMode
+from torch.utils.tensorboard import SummaryWriter
+
+from ppo.config import Args, save_config
+
+
+def setup_runtime(args: Args) -> torch.device:
+    """Seeding (cleanrl ppo.py:153-157) plus shared-server thread etiquette."""
+    torch.set_num_threads(args.torch_threads)
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:
+        pass  # already set by an earlier call in this process; harmless
+
+    want = str(args.torch_threads)
+    if os.environ.get("OMP_NUM_THREADS") not in (want, None):
+        print(
+            f"WARNING: OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS')} but "
+            f"torch_threads={want}. OpenMP reads that variable at import time, so "
+            f"the pool is already sized. Prefer `make`, or `source scripts/env.sh`."
+        )
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.backends.cudnn.deterministic = args.torch_deterministic
+
+    device = torch.device("cuda" if torch.cuda.is_available() and args.cuda else "cpu")
+    return device
+
+
+def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None):
+    """Thunk factory. cleanrl ppo.py:81-91, plus the observation adapter.
+
+    The adapter is what keeps ppo/ usable on envs other than GridNav: it is a
+    no-op for a flat float32 Box, and one-hots / flattens anything else.
+    """
+
+    def thunk():
+        from envs.adapters import adapt_observations
+
+        kwargs = {}
+        if args.env_id.startswith("GridNav"):
+            kwargs = asdict(args.env)
+        if args.capture_video and idx == 0:
+            env = gym.make(args.env_id, render_mode="rgb_array", **kwargs)
+            env = gym.wrappers.RecordVideo(env, f"videos/{run_name}")
+        else:
+            env = gym.make(args.env_id, render_mode=render_mode, **kwargs)
+        return adapt_observations(env)
+
+    return thunk
+
+
+def make_vector_env(args: Args, run_name: str) -> gym.vector.VectorEnv:
+    """cleanrl ppo.py:161-165, with the two gymnasium-1.3 fixes."""
+    envs = gym.vector.SyncVectorEnv(
+        [make_env(args, i, run_name) for i in range(args.num_envs)],
+        # NON-NEGOTIABLE. gymnasium >=1.0 defaults to NEXT_STEP, which injects a
+        # dummy transition (terminal obs, reward 0, terminated=False) after every
+        # episode end. SAME_STEP restores 0.29 semantics AND supplies
+        # infos["final_obs"], without which truncation bootstrapping is impossible.
+        autoreset_mode=AutoresetMode.SAME_STEP,
+    )
+    # The VECTOR stats wrapper puts episode stats at the top level of infos.
+    # Do NOT also wrap each sub-env with RecordEpisodeStatistics: you would get
+    # "episode" in two places and risk double-counting.
+    envs = gym.wrappers.vector.RecordEpisodeStatistics(envs)
+    assert isinstance(
+        envs.single_action_space, gym.spaces.Discrete
+    ), "only discrete action spaces are supported; see envs/adapters.py for the continuous note"
+    return envs
+
+
+class Logger:
+    """TensorBoard + CSV.
+
+    Scalar tag names are kept byte-identical to cleanrl's so that reference runs
+    and your runs overlay in a single TensorBoard. The CSVs are the canonical
+    source for scripts/plot_curves.py -- EventAccumulator silently downsamples
+    once a tag exceeds 1000 points, which is unacceptable for the deliverable.
+    """
+
+    def __init__(self, args: Args, run_dir: Path):
+        self.dir = run_dir
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.writer = SummaryWriter(str(self.dir))
+        self.writer.add_text(
+            "hyperparameters",
+            "|param|value|\n|-|-|\n%s"
+            % "\n".join(f"|{k}|{v}|" for k, v in asdict(args).items()),
+        )
+        save_config(args, self.dir / "config.yaml")
+        self.start = time.time()
+        self.n_episodes = 0
+
+        self._ep_f = open(self.dir / "episodes.csv", "w", newline="")
+        self._ep = csv.writer(self._ep_f)
+        self._ep.writerow(
+            ["global_step", "env_index", "episodic_return", "episodic_length", "is_success", "cost"]
+        )
+        self._up_f = open(self.dir / "updates.csv", "w", newline="")
+        self._up = csv.writer(self._up_f)
+        self._up.writerow(
+            [
+                "global_step", "iteration", "lr", "policy_loss", "value_loss", "entropy",
+                "approx_kl", "clipfrac", "explained_variance", "sps",
+            ]
+        )
+
+    def log_step_infos(self, infos: dict, global_step: int) -> None:
+        """Replaces cleanrl ppo.py:210-215, which never fires on gymnasium 1.3.
+
+        With the VECTOR RecordEpisodeStatistics wrapper the payload is a clean
+        top-level dict-of-arrays plus a boolean mask:
+            infos["episode"]  == {"r": array([...]), "l": array([...]), "t": ...}
+            infos["_episode"] == array([True, False, ...])
+        """
+        if "episode" not in infos:
+            return
+        mask = infos["_episode"]
+        if not mask.any():
+            return
+        idx = np.flatnonzero(mask)
+        returns = infos["episode"]["r"][mask]
+        lengths = infos["episode"]["l"][mask]
+
+        final = infos.get("final_info", {}) or {}
+        succ = final.get("is_success")
+        cost = final.get("cost")
+        succ = succ[mask] if succ is not None else np.zeros(idx.size, dtype=bool)
+        cost = cost[mask] if cost is not None else np.zeros(idx.size, dtype=np.float32)
+
+        for i, r, ln, s, c in zip(idx, returns, lengths, succ, cost):
+            self.n_episodes += 1
+            self.writer.add_scalar("charts/episodic_return", float(r), global_step)
+            self.writer.add_scalar("charts/episodic_length", int(ln), global_step)
+            self._ep.writerow([global_step, int(i), float(r), int(ln), int(bool(s)), float(c)])
+        self._ep_f.flush()
+
+    def log_update(self, global_step: int, iteration: int, **kw) -> None:
+        sps = int(global_step / max(1e-9, time.time() - self.start))
+        for key, value in kw.items():
+            section = "charts" if key in ("lr",) else "losses"
+            name = {"lr": "learning_rate"}.get(key, key)
+            self.writer.add_scalar(f"{section}/{name}", value, global_step)
+        self.writer.add_scalar("charts/SPS", sps, global_step)
+        self._up.writerow(
+            [
+                global_step, iteration, kw.get("lr"), kw.get("policy_loss"),
+                kw.get("value_loss"), kw.get("entropy"), kw.get("approx_kl"),
+                kw.get("clipfrac"), kw.get("explained_variance"), sps,
+            ]
+        )
+        self._up_f.flush()
+
+    def close(self) -> None:
+        self.writer.close()
+        self._ep_f.close()
+        self._up_f.close()
+
+
+def save_checkpoint(path: Path, agent, args: Args, global_step: int) -> None:
+    torch.save(
+        {"state_dict": agent.state_dict(), "args": asdict(args), "global_step": global_step},
+        path,
+    )

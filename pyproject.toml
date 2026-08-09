@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ppo-nav"
+version = "0.1.0"
+description = "PPO from scratch + a custom grid navigation environment"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "gymnasium==1.3.0",
+    "numpy>=2.0",
+    # NOTE: the installed wheel is torch 2.13.0+cu130. CUDA is UNUSABLE on this
+    # machine (Tesla K80 + driver CUDA 11.4 vs a cu130 build), so everything
+    # runs on CPU. For a clean CPU-only rebuild:
+    #   uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+    "torch>=2.8",
+    "stable-baselines3==2.9.0",
+    "tensorboard>=2.20",
+    "matplotlib>=3.10",
+    "tyro>=1.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+video = ["moviepy>=2.0", "imageio-ffmpeg>=0.5"]
+
+[tool.setuptools]
+packages = ["ppo", "envs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "needs_ppo: requires the user's PPO implementation to exist (red until written)",
+]
+filterwarnings = [
+    "ignore:.*CUDA initialization.*:UserWarning",
+]

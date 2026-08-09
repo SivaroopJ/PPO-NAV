@@ -1,0 +1,27 @@
+# The constraints phase. Hazard tiles give -1 and terminate the episode, and
+# emit info["cost"]=1.0 -- a signal tracked SEPARATELY from reward. That
+# separation is the on-ramp to constrained RL (PPO-Lagrangian): maximise return
+# subject to E[cost] <= d, rather than folding the constraint into the reward
+# with a hand-tuned penalty.
+#
+#   make plot ARGS='--metric cost'    # the cost figure
+exp_name: ppo_hazards
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  n_hazards: 5
+  hazard_reward: -1.0
+  hazard_terminates: true
+  n_walls: 6
+  wall_bump_penalty: -0.02

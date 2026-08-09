@@ -1,0 +1,19 @@
+# Size scaling. max_steps becomes 32 automatically (4 * size).
+# Measure a fresh random baseline before comparing:
+#   python scripts/eval.py --policy random --env-id GridNav-v0 --env.size 8 \
+#       --episodes 2000 --out-json runs/random_baseline_8x8.json
+exp_name: ppo_8x8
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8

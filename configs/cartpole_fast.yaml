@@ -1,0 +1,23 @@
+# THE GATE. Your PPO must reach ~500 mean episodic_return here, on >=2 of 3
+# seeds, before you touch GridNav. Do not proceed past this.
+#
+exp_name: ppo_fast
+env_id: CartPole-v1
+total_timesteps: 150000
+num_envs: 4               # cleanrl's default, so the reference run is comparable
+num_steps: 128            # batch = 512, minibatch = 128
+learning_rate: 2.5e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.01
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+torch_threads: 2
