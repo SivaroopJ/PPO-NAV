@@ -265,6 +265,38 @@ def test_agent_never_starts_in_a_wall():
         assert not np.array_equal(env._agent, env._goal)
 
 
+def test_hazard_death_is_not_a_success():
+    """REGRESSION. `is_success` must mean "reached the goal", nothing else.
+
+    The original code passed `terminated` to _get_info AFTER OR-ing the hazard
+    termination into it, so every lava death was logged as a success. Nothing
+    crashed and no test failed: it silently inflated the reported success rate
+    from ~57% to ~92% on configs/gridnav_hazards.yaml, because `terminated` and
+    "won" are only the same thing when nothing else can end an episode.
+    """
+    env = GridNavEnv(cfg=GridNavConfig(size=5, n_hazards=1, hazard_terminates=True))
+    env.reset(seed=0, options={"agent": (0, 0), "goal": (4, 4), "hazards": [(1, 0)]})
+
+    _, reward, terminated, truncated, info = env.step(1)  # MOVES[1] = down, onto lava
+
+    assert terminated and not truncated
+    assert info["cost"] == 1.0
+    assert not info["is_success"], "stepping on lava was reported as a success"
+    assert reward < 0
+
+
+def test_goal_still_counts_as_a_success_with_hazards_enabled():
+    """The other half of the regression: the fix must not zero out real wins."""
+    env = GridNavEnv(cfg=GridNavConfig(size=5, n_hazards=1, hazard_terminates=True))
+    env.reset(seed=0, options={"agent": (0, 0), "goal": (1, 0), "hazards": [(3, 3)]})
+
+    _, reward, terminated, _, info = env.step(1)  # step onto the goal
+
+    assert terminated and info["is_success"]
+    assert info["cost"] == 0.0
+    assert reward > 0
+
+
 def test_random_baseline_sane():
     """A fast statistical smoke test. Catches a reward sign flip or a broken
     max_steps. Bounds are loose enough not to flake; the real measurement is

@@ -60,13 +60,30 @@ class ActorCritic(nn.Module):
 
     def __init__(self, obs_dim: int, n_actions: int, hidden: int = 64) -> None:
         super().__init__()
-        raise NotImplementedError(
-            "core.py step 1: build self.critic and self.actor. See cleanrl ppo.py:100-116."
+        #raise NotImplementedError(
+        #    "core.py step 1: build self.critic and self.actor. See cleanrl ppo.py:100-116."
+        #)
+        self.critic = nn.Sequential(
+            layer_init(nn.Linear(np.array(obs_dim).prod(),hidden)),
+            nn.Tanh(),
+            layer_init(nn.Linear(hidden,hidden)),
+            nn.Tanh(),
+            layer_init(nn.Linear(hidden,1), std=1.0),
         )
+
+        self.actor = nn.Sequential(
+            layer_init(nn.Linear(np.array(obs_dim).prod(),hidden)),
+            nn.Tanh(),
+            layer_init(nn.Linear(hidden,hidden)),
+            nn.Tanh(),
+            layer_init(nn.Linear(hidden, n_actions), std=0.01),
+        )
+
 
     def get_value(self, x: torch.Tensor) -> torch.Tensor:
         """(B, obs_dim) -> (B, 1). cleanrl ppo.py:118-119."""
-        raise NotImplementedError("core.py step 2: see cleanrl ppo.py:118-119")
+        #raise NotImplementedError("core.py step 2: see cleanrl ppo.py:118-119")
+        return self.critic(x)
 
     def get_action_and_value(
         self, x: torch.Tensor, action: torch.Tensor | None = None
@@ -90,7 +107,12 @@ class ActorCritic(nn.Module):
         Use Categorical(logits=...), not Categorical(probs=softmax(...)) — the
         logits path is numerically stabler.
         """
-        raise NotImplementedError("core.py step 3: see cleanrl ppo.py:121-126")
+        #raise NotImplementedError("core.py step 3: see cleanrl ppo.py:121-126")
+        logits = self.actor(x)
+        probs = Categorical(logits=logits)
+        if action is None:
+            action = probs.sample()
+        return action, probs.log_prob(action), probs.entropy(), self.critic(x)
 
     @torch.no_grad()
     def act(self, obs_np: np.ndarray, deterministic: bool = False) -> np.ndarray:
@@ -103,7 +125,16 @@ class ActorCritic(nn.Module):
         evaluation and for recording video; a sampled policy looks drunk on
         video even when it is good.
         """
-        raise NotImplementedError("core.py step 4: no cleanrl equivalent")
+        #raise NotImplementedError("core.py step 4: no cleanrl equivalent")
+        x = torch.as_tensor(obs_np, dtype=torch.float32, device=next(self.parameters()).device)
+        logits = self.actor(x)
+
+        if deterministic: 
+            action = torch.argmax(logits, dim=-1)
+        else:
+            action = Categorical(logits=logits).sample()
+
+        return action.cpu().numpy()
 
 
 def explained_variance(y_pred: np.ndarray, y_true: np.ndarray) -> float:
@@ -118,4 +149,10 @@ def explained_variance(y_pred: np.ndarray, y_true: np.ndarray) -> float:
         < 0   the critic is worse than useless -> your advantages are noise,
               and the bug is almost always in GAE or the returns computation.
     """
-    raise NotImplementedError("core.py step 5: see cleanrl ppo.py:295-297")
+    var_y = np.var(y_true)
+
+    if var_y == 0:
+        return float("nan")
+    
+    return float(1.0 - np.var(y_true - y_pred)/var_y)
+    

@@ -1,0 +1,32 @@
+# ABLATION: no GAE. Identical to gridnav_v0.yaml except gae_lambda 0.95 -> 1.0,
+# which degenerates the advantage to the Monte-Carlo return-to-go minus V(s)
+# (tests/test_gae.py Case C pins that equivalence, so the comparison is real).
+# Higher variance, no bias -- the classic bias/variance trade the GAE paper makes.
+exp_name: ppo_gae1
+env_id: GridNav-v0
+total_timesteps: 500000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 1.0          # <-- the only change
+update_epochs: 4
+num_minibatches: 4
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.01
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 5
+  max_steps: null
+  random_start: true
+  random_goal: true
+  step_penalty: -0.01
+  goal_reward: 1.0
+  shaping: false

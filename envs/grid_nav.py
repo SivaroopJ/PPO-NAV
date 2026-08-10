@@ -202,7 +202,10 @@ class GridNavEnv(gym.Env):
 
         reward += self._consume_reward_tile()
 
-        terminated = bool(np.array_equal(self._agent, self._goal))
+        # `reached_goal` must be captured BEFORE the hazard branch below ORs its
+        # own termination in, otherwise stepping on lava is reported as a success.
+        reached_goal = bool(np.array_equal(self._agent, self._goal))
+        terminated = reached_goal
         if terminated:
             reward += self.cfg.goal_reward
 
@@ -223,7 +226,7 @@ class GridNavEnv(gym.Env):
             self._random_walk_goal()
 
         truncated = bool(not terminated and self._t >= self.max_steps)
-        return self._get_obs(), float(reward), terminated, truncated, self._get_info(terminated, cost)
+        return self._get_obs(), float(reward), terminated, truncated, self._get_info(reached_goal, cost)
 
     # ------------------------------------------------------------- obs / info
 

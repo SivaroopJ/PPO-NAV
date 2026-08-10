@@ -59,7 +59,35 @@ def compute_gae(
 
     Truncation is NOT handled here — see RolloutBuffer.add_truncation_bootstrap.
     """
-    raise NotImplementedError("buffer.py step 1: see cleanrl ppo.py:218-231")
+    #raise NotImplementedError("buffer.py step 1: see cleanrl ppo.py:218-231")
+    advantages = torch.zeros_like(rewards)
+    lastgaelam = torch.zeros_like(last_value)
+
+    for t in reversed(range(rewards.shape[0])):
+        if t == rewards.shape[0] - 1:
+            nextnonterminal = 1.0 - last_done
+            nextvalues = last_value
+        else:
+            nextnonterminal = 1.0 - dones[t+1]
+            nextvalues = values[t+1]
+        
+        delta = (
+            rewards[t]
+            + gamma * nextvalues * nextnonterminal
+            - values[t]
+        )
+
+        lastgaelam = (
+            delta
+            + gamma * gae_lambda * nextnonterminal * lastgaelam
+        )
+
+        advantages[t]=lastgaelam
+    
+    returns = advantages + values
+
+    return advantages, returns
+
 
 
 class RolloutBuffer:
@@ -84,7 +112,50 @@ class RolloutBuffer:
     ) -> None:
         """Allocate obs, actions, logprobs, rewards, dones, values.
         cleanrl ppo.py:171-176."""
-        raise NotImplementedError("buffer.py step 2: see cleanrl ppo.py:171-176")
+        #raise NotImplementedError("buffer.py step 2: see cleanrl ppo.py:171-176")
+        self.num_steps = num_steps
+        self.num_envs = num_envs
+        self.device = device
+
+        self.obs = torch.zeros(
+            (num_steps, num_envs) + obs_shape,
+            device = device,
+            dtype = torch.float32,
+        )
+
+        self.actions = torch.zeros(
+            (num_steps, num_envs) + action_shape,
+            device = device,
+            dtype = torch.long,
+        )
+
+        self.logprobs = torch.zeros(
+            (num_steps, num_envs),
+            device = device,
+            dtype = torch.float32,
+        )
+
+        self.rewards = torch.zeros(
+            (num_steps, num_envs),
+            device = device,
+            dtype = torch.float32,
+        )
+
+        self.dones = torch.zeros(
+            (num_steps, num_envs),
+            device = device,
+            dtype = torch.float32,
+        )
+
+        self.values = torch.zeros(
+            (num_steps, num_envs),
+            device = device,
+            dtype = torch.float32,
+        )
+
+        self.advantages = torch.zeros_like(self.rewards)
+        self.returns = torch.zeros_like(self.rewards)
+
 
     def add(
         self,
@@ -101,7 +172,13 @@ class RolloutBuffer:
         Note the ordering in the reference: obs[step] and dones[step] are the
         state BEFORE the action, while rewards[step] is the result of taking it.
         """
-        raise NotImplementedError("buffer.py step 3: see cleanrl ppo.py:194-207")
+        #raise NotImplementedError("buffer.py step 3: see cleanrl ppo.py:194-207")
+        self.obs[step] = obs
+        self.actions[step] = action
+        self.logprobs[step] = logprob
+        self.rewards[step] = reward
+        self.dones[step] = done
+        self.values[step] = value
 
     def add_truncation_bootstrap(
         self,
@@ -132,7 +209,8 @@ class RolloutBuffer:
         tests/test_gae.py Case G covers this, including the negative case that a
         genuine TERMINATION must leave the reward untouched.
         """
-        raise NotImplementedError("buffer.py step 4: no cleanrl equivalent")
+        #raise NotImplementedError("buffer.py step 4: no cleanrl equivalent")
+        self.rewards[step,env_idx] += gamma * final_values
 
     def compute_returns_and_advantages(
         self,
@@ -142,7 +220,16 @@ class RolloutBuffer:
         gae_lambda: float,
     ) -> None:
         """Thin wrapper: call compute_gae and store self.advantages / self.returns."""
-        raise NotImplementedError("buffer.py step 5: delegate to compute_gae")
+        #raise NotImplementedError("buffer.py step 5: delegate to compute_gae")
+        self.advantages, self.returns = compute_gae(
+            self.rewards,
+            self.values,
+            self.dones,
+            last_value,
+            last_done,
+            gamma,
+            gae_lambda,
+        )
 
     def minibatches(self, num_minibatches: int, rng: np.random.Generator):
         """Yield dicts of flattened minibatch tensors. cleanrl ppo.py:234-248.
@@ -156,4 +243,28 @@ class RolloutBuffer:
 
         Suggested keys: obs, actions, logprobs, advantages, returns, values.
         """
-        raise NotImplementedError("buffer.py step 6: see cleanrl ppo.py:234-248")
+        #raise NotImplementedError("buffer.py step 6: see cleanrl ppo.py:234-248")
+        batch_size = self.num_steps * self.num_envs
+        minibatch_size = batch_size // num_minibatches
+
+        b_obs = self.obs.reshape((-1,) + self.obs.shape[2:])
+        b_actions = self.actions.reshape(-1)
+        b_logprobs = self.logprobs.reshape(-1)
+        b_advantages = self.advantages.reshape(-1)
+        b_returns = self.returns.reshape(-1)
+        b_values = self.values.reshape(-1)
+
+        indices = rng.permutation(batch_size)
+
+        for start in range(0, batch_size, minibatch_size):
+            end = start + minibatch_size
+            mb_inds = indices[start:end]
+
+            yield {
+                "obs": b_obs[mb_inds],
+                "actions": b_actions[mb_inds],
+                "logprobs": b_logprobs[mb_inds],
+                "advantages": b_advantages[mb_inds],
+                "returns": b_returns[mb_inds],
+                "values": b_values[mb_inds],
+            }

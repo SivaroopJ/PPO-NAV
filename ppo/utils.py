@@ -151,7 +151,12 @@ class Logger:
 
         final = infos.get("final_info", {}) or {}
         succ = final.get("is_success")
-        cost = final.get("cost")
+        # Prefer the accumulated episode cost when EpisodeCostWrapper is in play;
+        # fall back to the final step's cost, which is equivalent only while
+        # hazard_terminates=True (an episode can then touch lava at most once).
+        cost = final.get("episode_cost")
+        if cost is None:
+            cost = final.get("cost")
         succ = succ[mask] if succ is not None else np.zeros(idx.size, dtype=bool)
         cost = cost[mask] if cost is not None else np.zeros(idx.size, dtype=np.float32)
 
@@ -159,6 +164,11 @@ class Logger:
             self.n_episodes += 1
             self.writer.add_scalar("charts/episodic_return", float(r), global_step)
             self.writer.add_scalar("charts/episodic_length", int(ln), global_step)
+            # Cost is the constraint signal, deliberately kept OUT of the reward --
+            # `plot_curves.py --metric cost` and any PPO-Lagrangian work read this.
+            # is_success is goal-reaching only; a hazard death is NOT a success.
+            self.writer.add_scalar("charts/episodic_cost", float(c), global_step)
+            self.writer.add_scalar("charts/is_success", float(bool(s)), global_step)
             self._ep.writerow([global_step, int(i), float(r), int(ln), int(bool(s)), float(c)])
         self._ep_f.flush()
 

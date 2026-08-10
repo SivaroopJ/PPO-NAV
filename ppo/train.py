@@ -69,6 +69,79 @@ def train(args: Args) -> Path:
         # ==================================================================
         for step in range(args.num_steps):
             global_step += args.num_envs
+            with torch.no_grad():
+                action, logprob, _, value = agent.get_action_and_value(next_obs)
+                
+            done_before_step = next_done.clone()
+
+            next_obs_np, reward, terminations, truncations, infos = envs.step(
+                action.cpu().numpy()
+            )
+
+            next_done_np = np.logical_or(terminations, truncations)
+
+            buffer.add(
+                step,
+                obs=next_obs,
+                action=action,
+                logprob=logprob,
+                reward=torch.as_tensor(
+                    reward,
+                    dtype=torch.float32,
+                    device=device,
+                ).view(-1),
+                done=done_before_step,
+                value=value.flatten()
+            )
+
+            if args.bootstrap_on_truncation:
+                trunc_only = np.logical_and(
+                    truncations,
+                    ~terminations,
+                )
+
+                idx = np.nonzero(trunc_only)[0]
+
+                if idx.size:
+                    assert infos["_final_obs"][idx].all()
+
+                    final_obs = np.stack(
+                        [
+                            np.asarray(infos["final_obs"][i], dtype=np.float32)
+                            for i in idx
+                        ]
+                    )
+                
+                    with torch.no_grad():
+                        final_values = agent.get_value(
+                            torch.as_tensor(
+                                final_obs,
+                                dtype=torch.float32,
+                                device=device,
+                            )
+                        ).flatten()
+                    
+                    buffer.add_truncation_bootstrap(
+                        step,
+                        idx,
+                        final_values,
+                        args.gamma,
+                    )
+            next_obs = torch.as_tensor(
+                next_obs_np,
+                dtype=torch.float32,
+                device=device,
+            )
+
+            next_done = torch.as_tensor(
+                next_done_np,
+                dtype=torch.float32,
+                device=device,
+            )
+
+            logger.log_step_infos(infos, global_step)
+
+                
             #  a. with torch.no_grad(): action, logprob, _, value =
             #       agent.get_action_and_value(next_obs)
             #  b. step the envs; next_done = terminations OR truncations
@@ -91,16 +164,25 @@ def train(args: Args) -> Path:
             #     and entry i is valid only where infos["_final_obs"][i] is True.
             #     While debugging, assert infos["_final_obs"][idx].all().
             #  e. logger.log_step_infos(infos, global_step)
-            raise NotImplementedError("train.py block 1: rollout — cleanrl ppo.py:185-215")
+           # raise NotImplementedError("train.py block 1: rollout — cleanrl ppo.py:185-215")
 
         # ==================================================================
         # TODO(you) BLOCK 2 — bootstrap + GAE.  cleanrl ppo.py:217-231
         # ==================================================================
+        with torch.no_grad():
+            last_value = agent.get_value(next_obs).reshape(-1)
+
+        buffer.compute_returns_and_advantages(
+            last_value,
+            next_done,
+            args.gamma,
+            args.gae_lambda,
+        )
         #   with torch.no_grad():
         #       last_value = agent.get_value(next_obs).reshape(-1)
         #   buffer.compute_returns_and_advantages(
         #       last_value, next_done, args.gamma, args.gae_lambda)
-        raise NotImplementedError("train.py block 2: GAE — cleanrl ppo.py:217-231")
+        #raise NotImplementedError("train.py block 2: GAE — cleanrl ppo.py:217-231")
 
         # ==================================================================
         # TODO(you) BLOCK 3 — the update.  cleanrl ppo.py:233-293
@@ -108,6 +190,86 @@ def train(args: Args) -> Path:
         clipfracs: list[float] = []
         for epoch in range(args.update_epochs):
             for mb in buffer.minibatches(args.num_minibatches, rng):
+                _, newlogprob, entropy, newvalue = agent.get_action_and_value(
+                    mb["obs"],
+                    mb["actions"].long(),
+                )
+
+                logratio = newlogprob - mb["logprobs"]
+                ratio = logratio.exp()
+
+                with torch.no_grad():
+                    approx_kl = ((ratio-1) - logratio).mean()
+
+                    clipfracs.append(
+                        ((ratio - 1.0).abs() > args.clip_coef)
+                        .float()
+                        .mean()
+                        .item()
+                    )
+
+                mb_advantages = mb["advantages"]
+                    
+                if args.norm_adv:
+                    mb_advantages = (
+                        (mb_advantages - mb_advantages.mean())
+                        / (mb_advantages.std() + 1e-8)
+                    )
+
+                pg_loss1 = -mb_advantages * ratio
+                pg_loss2 = -mb_advantages * torch.clamp(
+                    ratio,
+                    1 - args.clip_coef,
+                    1 + args.clip_coef,
+                )
+
+                pg_loss = torch.max(pg_loss1, pg_loss2).mean()
+
+                newvalue = newvalue.view(-1)
+
+                if args.clip_vloss:
+                    v_loss_unclipped = (
+                        newvalue - mb["returns"]
+                    ) ** 2
+
+                    v_clipped = mb["values"] + torch.clamp(
+                        newvalue - mb["values"],
+                        -args.clip_coef,
+                        args.clip_coef,
+                    )
+
+                    v_loss_clipped = (
+                        v_clipped - mb["returns"]
+                    ) ** 2
+
+                    v_loss_max = torch.max(
+                        v_loss_clipped,
+                        v_loss_unclipped
+                    )
+
+                    v_loss = 0.5 * v_loss_max.mean()
+                else:
+                    v_loss = 0.5 * (
+                        (newvalue - mb["returns"]) **2
+                    ).mean()
+
+                entropy_loss = entropy.mean()
+
+                loss = (
+                    pg_loss
+                    - args.ent_coef * entropy_loss
+                    + args.vf_coef * v_loss
+                )
+
+                optimizer.zero_grad()
+                loss.backward()
+
+                nn.utils.clip_grad_norm_(
+                    agent.parameters(),
+                    args.max_grad_norm,
+                )
+
+                optimizer.step()
                 #  - re-evaluate: _, newlogprob, entropy, newvalue =
                 #        agent.get_action_and_value(mb["obs"], mb["actions"].long())
                 #  - logratio = newlogprob - mb["logprobs"];  ratio = logratio.exp()
@@ -125,7 +287,7 @@ def train(args: Args) -> Path:
                 #      collapses to determinism in a few thousand steps.
                 #  - zero_grad, backward, clip_grad_norm_(agent.parameters(),
                 #      args.max_grad_norm), step
-                raise NotImplementedError("train.py block 3: update — cleanrl ppo.py:233-293")
+                #raise NotImplementedError("train.py block 3: update — cleanrl ppo.py:233-293")
 
             if args.target_kl is not None and approx_kl > args.target_kl:  # noqa: F821
                 break
