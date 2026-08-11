@@ -110,7 +110,25 @@ class Logger:
     and your runs overlay in a single TensorBoard. The CSVs are the canonical
     source for scripts/plot_curves.py -- EventAccumulator silently downsamples
     once a tag exceeds 1000 points, which is unacceptable for the deliverable.
+
+    WRITE BATCHING. Episode data goes to CSV at full per-episode resolution but
+    to TensorBoard as a windowed MEAN once per iteration. GridNav episodes are
+    ~3 steps long, so a 500k-step run produces ~119k episodes; one add_scalar
+    per episode per tag is ~500k calls, each serialised through SummaryWriter's
+    background-writer queue. Measured on 102,400 steps of configs/gridnav_v0:
+    96.8s with per-episode writes, 43.5s with them stubbed out -- 55% of wall
+    clock. Batching recovers that.
+
+    Nothing downstream loses resolution: plot_curves.py reads the CSV (see its
+    module docstring for why), and TensorBoard downsamples past 1000 points
+    anyway. It also matches what SB3 does -- `rollout/ep_rew_mean` is already a
+    windowed mean, which is what made the two curves comparable in the first
+    place.
     """
+
+    #: episode rows buffered before fsync. The rows are in the file either way;
+    #: this only bounds how stale `tail -f episodes.csv` can be mid-run.
+    CSV_FLUSH_EVERY = 1000
 
     def __init__(self, args: Args, run_dir: Path):
         self.dir = run_dir
@@ -125,6 +143,10 @@ class Logger:
         self.start = time.time()
         self.n_episodes = 0
         self.n_phantom = 0  # zero-length records dropped; see log_step_infos
+        # Episode stats awaiting their windowed TensorBoard write.
+        self._window: dict[str, list[float]] = {"r": [], "l": [], "s": [], "c": []}
+        self._rows_since_flush = 0
+        self._last_step = 0
 
         self._ep_f = open(self.dir / "episodes.csv", "w", newline="")
         self._ep = csv.writer(self._ep_f)
@@ -148,6 +170,7 @@ class Logger:
             infos["episode"]  == {"r": array([...]), "l": array([...]), "t": ...}
             infos["_episode"] == array([True, False, ...])
         """
+        self._last_step = global_step
         if "episode" not in infos:
             return
         mask = infos["_episode"]
@@ -184,17 +207,43 @@ class Logger:
 
         for i, r, ln, s, c in zip(idx, returns, lengths, succ, cost):
             self.n_episodes += 1
-            self.writer.add_scalar("charts/episodic_return", float(r), global_step)
-            self.writer.add_scalar("charts/episodic_length", int(ln), global_step)
-            # Cost is the constraint signal, deliberately kept OUT of the reward --
-            # `plot_curves.py --metric cost` and any PPO-Lagrangian work read this.
-            # is_success is goal-reaching only; a hazard death is NOT a success.
-            self.writer.add_scalar("charts/episodic_cost", float(c), global_step)
-            self.writer.add_scalar("charts/is_success", float(bool(s)), global_step)
             self._ep.writerow([global_step, int(i), float(r), int(ln), int(bool(s)), float(c)])
-        self._ep_f.flush()
+            self._window["r"].append(float(r))
+            self._window["l"].append(float(ln))
+            self._window["s"].append(float(bool(s)))
+            self._window["c"].append(float(c))
+
+        self._rows_since_flush += int(real.sum())
+        if self._rows_since_flush >= self.CSV_FLUSH_EVERY:
+            self._ep_f.flush()
+            self._rows_since_flush = 0
+
+    def _flush_episode_window(self, global_step: int) -> None:
+        """Emit the windowed means and clear. No-op when no episode ended."""
+        if not self._window["r"]:
+            return
+        # Tag names are cleanrl's, byte for byte -- reference runs and ours must
+        # overlay in one TensorBoard. Only the aggregation changed.
+        self.writer.add_scalar(
+            "charts/episodic_return", float(np.mean(self._window["r"])), global_step
+        )
+        self.writer.add_scalar(
+            "charts/episodic_length", float(np.mean(self._window["l"])), global_step
+        )
+        # Cost is the constraint signal, deliberately kept OUT of the reward --
+        # `plot_curves.py --metric cost` and any PPO-Lagrangian work read this.
+        # is_success is goal-reaching only; a hazard death is NOT a success.
+        self.writer.add_scalar(
+            "charts/episodic_cost", float(np.mean(self._window["c"])), global_step
+        )
+        self.writer.add_scalar(
+            "charts/is_success", float(np.mean(self._window["s"])), global_step
+        )
+        for v in self._window.values():
+            v.clear()
 
     def log_update(self, global_step: int, iteration: int, **kw) -> None:
+        self._flush_episode_window(global_step)
         sps = int(global_step / max(1e-9, time.time() - self.start))
         for key, value in kw.items():
             section = "charts" if key in ("lr",) else "losses"
@@ -211,6 +260,9 @@ class Logger:
         self._up_f.flush()
 
     def close(self) -> None:
+        # Episodes that ended after the final log_update() would otherwise be
+        # dropped from TensorBoard entirely (they are already in the CSV).
+        self._flush_episode_window(self._last_step)
         if self.n_phantom:
             total = self.n_episodes + self.n_phantom
             print(

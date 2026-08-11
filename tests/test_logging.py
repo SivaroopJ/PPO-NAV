@@ -140,6 +140,118 @@ def test_gymnasium_still_emits_the_phantom_records(tmp_path):
     assert seen, "no phantom records produced -- upstream may have fixed this"
 
 
+# -------------------------------------------------------- write batching
+
+
+def _tb_tags(run_dir) -> dict[str, list]:
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    acc = EventAccumulator(str(run_dir))
+    acc.Reload()
+    return {tag: acc.Scalars(tag) for tag in acc.Tags()["scalars"]}
+
+
+def test_csv_keeps_per_episode_resolution_tensorboard_gets_the_mean(tmp_path):
+    """The batching contract: full resolution in CSV, one windowed point in TB.
+
+    plot_curves.py reads the CSV, so the deliverable figure is unaffected.
+    """
+    logger = Logger(_args(), tmp_path / "run")
+    logger.log_step_infos(
+        {
+            "_episode": np.array([True, True, True]),
+            "episode": {
+                "r": np.array([1.0, 0.0, 0.5], dtype=np.float32),
+                "l": np.array([2, 4, 6], dtype=np.int32),
+            },
+        },
+        global_step=64,
+    )
+    logger.log_update(global_step=64, iteration=1, lr=1e-4, policy_loss=0.0)
+    logger.close()
+
+    rows = _rows(tmp_path / "run")
+    assert [float(r["episodic_return"]) for r in rows] == [1.0, 0.0, 0.5]
+
+    tags = _tb_tags(tmp_path / "run")
+    ret = tags["charts/episodic_return"]
+    assert len(ret) == 1, "one windowed point per iteration, not one per episode"
+    assert ret[0].value == pytest.approx(0.5)  # mean of 1.0, 0.0, 0.5
+    assert tags["charts/episodic_length"][0].value == pytest.approx(4.0)
+
+
+def test_all_four_episode_charts_still_exist(tmp_path):
+    """Checklist item 0: the chart you rely on must actually exist.
+
+    Two separate incidents in this project were a MISSING series, so a change to
+    the write path has to prove it did not drop one.
+    """
+    logger = Logger(_args(), tmp_path / "run")
+    logger.log_step_infos(
+        {
+            "_episode": np.array([True]),
+            "episode": {"r": np.array([0.9], np.float32), "l": np.array([3], np.int32)},
+        },
+        global_step=64,
+    )
+    logger.log_update(global_step=64, iteration=1, lr=1e-4)
+    logger.close()
+
+    tags = set(_tb_tags(tmp_path / "run"))
+    assert {
+        "charts/episodic_return",
+        "charts/episodic_length",
+        "charts/episodic_cost",
+        "charts/is_success",
+        "charts/learning_rate",
+        "charts/SPS",
+    } <= tags
+
+
+def test_trailing_episodes_are_not_lost_at_close(tmp_path):
+    """Episodes after the last log_update() must still reach TensorBoard."""
+    logger = Logger(_args(), tmp_path / "run")
+    logger.log_update(global_step=64, iteration=1, lr=1e-4)
+    logger.log_step_infos(
+        {
+            "_episode": np.array([True]),
+            "episode": {"r": np.array([0.7], np.float32), "l": np.array([5], np.int32)},
+        },
+        global_step=128,
+    )
+    logger.close()
+
+    ret = _tb_tags(tmp_path / "run")["charts/episodic_return"]
+    assert [s.value for s in ret] == [pytest.approx(0.7)]
+    assert ret[0].step == 128
+
+
+def test_no_episodes_in_an_iteration_emits_no_episode_point(tmp_path):
+    """A long-horizon env can go whole iterations without an episode ending.
+    Emitting a mean of nothing would be a NaN in the chart."""
+    logger = Logger(_args(), tmp_path / "run")
+    logger.log_update(global_step=64, iteration=1, lr=1e-4)
+    logger.close()
+    assert "charts/episodic_return" not in _tb_tags(tmp_path / "run")
+
+
+def test_every_episode_reaches_the_csv_even_between_flushes(tmp_path):
+    """Rows are buffered, not dropped. CSV_FLUSH_EVERY only bounds staleness."""
+    logger = Logger(_args(), tmp_path / "run")
+    n = Logger.CSV_FLUSH_EVERY + 37
+    for step in range(n):
+        logger.log_step_infos(
+            {
+                "_episode": np.array([True]),
+                "episode": {"r": np.array([1.0], np.float32), "l": np.array([2], np.int32)},
+            },
+            global_step=step,
+        )
+    logger.close()
+    assert len(_rows(tmp_path / "run")) == n
+    assert logger.n_episodes == n
+
+
 # --------------------------------------------------------------------- VII.6
 
 

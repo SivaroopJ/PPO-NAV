@@ -118,10 +118,10 @@ faster than reading charts.
   (size, walls, hazards), so its underperformance is not attributable yet.
 * v0 saturates by ~50k of 500k steps, which is why the GAE ablation was a null result.
   Ablations belong on hazards.
-* **Performance:** ~55% of training wall clock is TensorBoard scalar logging (measured:
-  102,400 steps take 96.8 s as-is, 43.5 s with `add_scalar` stubbed). GridNav episodes are
-  ~3 steps long, so a 500k run makes ~500k `add_scalar` calls. Batch or window them and the
-  run is 2.2× faster. See `GPU_NOTES.md`.
+* **Performance (fixed):** ~55% of training wall clock used to be TensorBoard scalar logging.
+  `Logger` now writes episodes to CSV at full resolution but emits TensorBoard scalars as a
+  windowed mean once per iteration — 102,400 steps went 96.8 s → 42.2 s (2.29×). Keep it that
+  way: one `add_scalar` per episode is the trap, because GridNav episodes are ~3 steps long.
 
 Two issues previously listed here are **fixed**: phantom zero-length episode records
 (`ppo/utils.py` + `plot_curves.py`, all figures regenerated) and the unapplied

@@ -92,18 +92,25 @@ Same 102,400-step run, the only change being `SummaryWriter.add_scalar` stubbed 
 | as-is | 96.8 s | 1,058 |
 | **TensorBoard scalars disabled** | **43.5 s** | **2,352** |
 
-**55% of wall clock is TensorBoard scalar logging.** GridNav episodes are ~3 steps long, so a
+**55% of wall clock was TensorBoard scalar logging.** GridNav episodes are ~3 steps long, so a
 500k-step run logs ~119k episodes × 4 scalars ≈ half a million `add_scalar` calls, each
 serialised through the writer's background queue, plus a `flush()` on `episodes.csv` per call
-to `log_step_infos`. That is the real bottleneck on this project, and it is free to fix:
+to `log_step_infos`.
 
-* flush `episodes.csv` every N calls instead of every call;
-* write per-episode data to CSV only and emit TensorBoard scalars as a windowed mean once per
-  iteration rather than once per episode (CSV is already the canonical source for
-  `plot_curves.py` — see its module docstring — so nothing downstream loses resolution);
-* or add a `log_every` config knob.
+**Fixed.** `Logger` now writes episode rows to CSV at full per-episode resolution but emits
+TensorBoard scalars as a windowed mean once per iteration, and flushes the CSV every 1000 rows
+instead of every call:
 
-This is worth more than any hardware change available here, and it costs an hour.
+| run | wall clock | SPS |
+|---|---|---|
+| before | 96.8 s | 1,058 |
+| **after batching** | **42.2 s** | **2,424** |
+
+**2.29× on the same hardware** — and the ceiling from a perfect GPU was ~1.1×. Nothing
+downstream lost resolution: `plot_curves.py` reads the CSV (see its module docstring), and
+TensorBoard downsamples past 1000 points anyway. A 100-iteration run now produces 100 chart
+points instead of ~12,000, and `check_run.py` still passes. This also matches SB3, whose
+`rollout/ep_rew_mean` is already a windowed mean.
 
 ### 2.4 The other free lever: more parallel envs
 
