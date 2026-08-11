@@ -16,7 +16,7 @@ Evaluation is `scripts/eval.py --deterministic`, 200 episodes, seed 0.
 | Continuous PPO | **Works.** Gaussian head added to the same `ActorCritic`; GridNav path untouched and all its tests still pass. |
 | Stage A — Pendulum | **Pass**, 3/3 seeds — after finding that `normalize_reward` was the problem, not the algorithm. §2. |
 | Stage B — SB3 on PointMaze | **Pass.** The environment is learnable here. |
-| Stage C — ours on PointMaze | **Pass.** Ours matches the oracle: return within seed noise, success rate slightly ahead. |
+| Stage C — ours on PointMaze | **Pass.** Ours matches the oracle to within 0.1 return (104.8 vs 104.9) once observation statistics are shared across envs, §3.1. |
 | The interesting finding | **Dense reward + `continuing_task=False` is a perverse objective** — reaching the goal *forfeits* return, and both agents learn to loiter instead. §4. |
 
 Video: `videos/pointmaze_ppo/*.mp4`. Stills: `figures/pointmaze_rollout.png`.
@@ -37,6 +37,7 @@ Six changes, five small. All verified against `tests/test_core_continuous.py` (1
 | 4 | Assertion relaxed to Discrete **or** 1-D Box | `ppo/utils.py` |
 | 5 | Observation normalisation + `±10` clip, statistics saved into the checkpoint | `ppo/utils.py`, `ppo/config.py` |
 | 6 | `env_kwargs`, optional-env registration, `gymnasium-robotics` extra | `ppo/config.py`, `pyproject.toml` |
+| 7 | **One shared** observation estimate across sub-envs, matching `VecNormalize` | `ppo/utils.py::share_obs_rms` |
 
 `envs/adapters.py` needed **no change** — it already flattens Dict observations, which is the
 payoff for `ppo/train.py` never importing `envs`.
@@ -74,14 +75,16 @@ be exactly 1 for every sample.**
 
 1M steps, 3 seeds, `configs/pendulum.yaml`. Evaluated on the true (un-normalised) reward.
 
-| policy | seed 1 | seed 2 | seed 3 |
-|---|---|---|---|
-| random | −1238.9 | | |
-| ours, `normalize_reward: true` | −920.5 | −244.8 | −1083.9 |
-| **ours, `normalize_reward: false`** | **−212.7** | **−201.2** | **−218.2** |
-| SB3 (oracle), same config | −161.9 | −160.2 | −203.9 |
+| policy | seed 1 | seed 2 | seed 3 | mean |
+|---|---|---|---|---|
+| random | −1238.9 | | | |
+| ours, `normalize_reward: true`, per-env obs stats | −920.5 | −244.8 | −1083.9 | −749.7 |
+| ours, `normalize_reward: false`, per-env obs stats | −212.7 | −201.2 | −218.2 | −210.7 |
+| **ours, + shared obs stats (current)** | **−160.3** | **−207.9** | **−158.0** | **−175.4** |
+| SB3 (oracle), same config | −161.9 | −160.2 | −203.9 | −175.3 |
 
-**Gate passed, 3/3, target ≥ −250** — but only after the second row was explained.
+**Gate passed, 3/3, target ≥ −250**, and the mean now matches the oracle to 0.1 — but only
+after the second row was explained.
 
 The first configuration failed on two of three seeds, and the obvious conclusion — "the
 Gaussian head is subtly wrong" — was the wrong one. Mechanism first: **the standard deviation
@@ -116,6 +119,9 @@ the file. **This is why the gate exists.** The flaw was in a config default, it 
 three seeds, and it would have been invisible on PointMaze — whose config never had reward
 normalisation on — right up until someone enabled it on a harder maze.
 
+The same per-sub-env split was then fixed on the **observation** side (§3.1), which closed the
+remaining gap: −210.7 → −175.4, against the oracle's −175.3.
+
 > **A methodology note that changed the conclusion.** The first SB3 Pendulum evaluation scored
 > −1232/−1302/−1446, i.e. no better than random, which would have "proved" our implementation
 > superior. It was wrong: `scripts/eval.py` was not restoring SB3's `VecNormalize`
@@ -136,19 +142,40 @@ normalisation on — right up until someone enabled it on a harder maze.
 | SB3 (oracle) seed 1 | 104.5 ± 69.0 | 28.5% | 225.7 |
 | SB3 seed 2 | 96.5 ± 60.2 | 31.5% | 224.5 |
 | SB3 seed 3 | 113.6 ± 56.8 | 25.5% | 241.4 |
-| **ours seed 1** | 81.7 ± 61.8 | **42.5%** | 194.7 |
-| **ours seed 2** | 107.2 ± 54.3 | 24.0% | 244.8 |
-| **ours seed 3** | 89.7 ± 53.0 | 34.5% | 227.1 |
-| | **mean 92.9** | **33.7%** | |
-| | *(SB3 mean 104.9)* | *(SB3 mean 28.5%)* | |
+| **ours seed 1** | 104.2 ± 54.8 | 29.0% | 241.5 |
+| **ours seed 2** | 105.9 ± 55.2 | 25.5% | 243.5 |
+| **ours seed 3** | 104.4 ± 58.5 | 27.0% | 234.3 |
+| | **ours mean 104.8** | **27.2%** | 239.8 |
+| | *(SB3 mean 104.9)* | *(28.5%)* | *(230.5)* |
 
-**Stage C passes.** Both roughly double the random return; SB3 is modestly ahead on return
-(104.9 vs 92.9, within the spread of three seeds), ours is ahead on goal-reaching (33.7% vs
-28.5%). `figures/pointmaze_return.png` shows the two curves rising together from the random
-baseline, with SB3's slightly above ours for most of training.
+**Stage C passes.** Both roughly double the random return, and ours matches the oracle to
+0.1 return and 1.3 points of success rate. `figures/pointmaze_return.png` shows the two curves
+overlapping for essentially the whole run.
 
-Contrast with Pendulum, where the same implementation trailed the oracle badly: whatever
-causes that is not biting here.
+### 3.1 Sharing the observation statistics
+
+gymnasium's `NormalizeObservation` is a **per-env** wrapper, so 8 parallel envs kept 8
+independent running means and each normalised using statistics drawn from an eighth of the
+data. SB3's `VecNormalize` keeps one shared estimate. Closing that gap moved both benchmarks:
+
+| | Pendulum (mean) | PointMaze return | PointMaze seed spread |
+|---|---|---|---|
+| per-env statistics | −210.7 | 92.9 | **81.7 – 107.2** (25.5) |
+| **shared statistics** | **−175.4** | **104.8** | **104.2 – 105.9** (1.7) |
+| SB3 | −175.3 | 104.9 | 96.5 – 113.6 (17.1) |
+
+The seed spread is the striking part: **25.5 → 1.7**. Eight disagreeing normalisers are an
+extra source of run-to-run variance that has nothing to do with the algorithm, and removing it
+made three seeds land within 1.7 return of each other — tighter than the oracle's own spread.
+
+The obvious implementation, `gym.wrappers.vector.NormalizeObservation`, is **not usable here**:
+it asserts `autoreset_mode in {AutoresetMode.NEXT_STEP}`, and this project runs `SAME_STEP`,
+without which there is no `infos["final_obs"]` and no truncation bootstrapping. Instead
+`share_obs_rms()` hands every sub-env wrapper the same `RunningMeanStd` instance after the
+vector env is built; `update` mutates in place, so the 8 updates per vector step accumulate
+into one estimate — the same quantity `VecNormalize` maintains, updated 8 times with one
+sample each rather than once with 8. It asserts `SyncVectorEnv`, because `AsyncVectorEnv`
+would give each process its own copy of the "shared" object and silently reintroduce the bug.
 
 ---
 
@@ -161,21 +188,25 @@ So reaching the goal **forfeits all remaining reward**. A policy that parks just
 0.45 goal radius and idles for 300 steps scores far more than one that finishes in 27. The
 return being maximised is not the task.
 
-Both agents learn exactly that. The evidence is in the numbers above: SB3, the known-correct
-implementation, gets the *highest* return of anything measured (104.9) and a success rate of
-28.5% — barely above random's 22%. Mean episode length stays around 225 of a possible 300.
+Both agents learn exactly that. SB3, the known-correct implementation, gets a success rate of
+28.5% — barely above random's 22% — while more than doubling random's return. Mean episode
+length sits around 230 of a possible 300.
 
-It also shows up as an inversion. Evaluating SB3 **without** its `VecNormalize` statistics —
-i.e. deliberately degrading it as an optimiser — produced *lower* return and *higher* success:
+The clinching evidence is that **every change that improved the optimiser lowered the success
+rate**, on both implementations independently:
 
-| SB3 seed 3 | return | success |
+| | return | success |
 |---|---|---|
-| correctly evaluated | 113.6 | 25.5% |
-| handicapped (no obs stats) | 40.6 | **88.5%** |
+| SB3 seed 3, handicapped (no obs stats at eval) | 40.6 | **88.5%** |
+| SB3 seed 3, correctly evaluated | 113.6 | 25.5% |
+| ours, per-env obs statistics | 92.9 | **33.7%** |
+| **ours, shared obs statistics (better optimiser)** | **104.8** | **27.2%** |
 
-A worse optimiser completes the task more often, because it is worse at finding the loitering
-exploit. That is about as direct a demonstration as one could ask for that the reward and the
-task have come apart.
+Fixing our normalisation raised return by 12 and *cost* 6.5 points of goal-reaching, landing
+on SB3's numbers from the opposite side. Two implementations, two different changes, same
+trade: the better the optimiser, the more reliably it finds the loitering exploit and the less
+often it finishes the task. That is about as direct a demonstration as one could ask for that
+the reward and the task have come apart.
 
 **Consequence for reading these results:** return is the right metric for judging *the
 optimiser*, and the wrong metric for judging *the agent*. Both are reported above for that
@@ -183,10 +214,16 @@ reason. It is also why `figures/pointmaze_length.png` is worth more than it look
 the one quantity both implementations log comparably.
 
 `figures/pointmaze_success.png` makes the tension visible on our side, where per-episode
-success is logged: the goal-reaching rate **dips below random** (to 0.16 around 130k steps)
-while the agent is learning to sit near the goal, and only then climbs, reaching ~0.45 at 1M.
-Return rises monotonically throughout. The two metrics genuinely disagree about whether the
-first 300k steps were progress.
+success is logged: the goal-reaching rate **collapses from 0.36 to 0.11** over the first 110k
+steps while the agent learns to sit near the goal, stays below the random baseline until
+~200k, and only then climbs to ~0.42. Return rises monotonically throughout. The two metrics
+flatly disagree about whether the first 200k steps were progress.
+
+One more wrinkle: that training curve is a *sampling* policy and reads ~0.42, while greedy
+evaluation of the same checkpoints gives 27.2%. Exploration noise is helping the agent finish
+— the same greedy-vs-sampling inversion `RESULTS.md` §3 reports for GridNav hazards, and the
+same diagnosis: when noise is load-bearing for task completion, the policy has not learned to
+complete the task.
 
 **Fixes, for anyone continuing:** use `continuing_task=True` (the env's default, where a
 fixed 300-step horizon makes cumulative `exp(−d)` a sensible objective and the respawning goal
@@ -203,9 +240,17 @@ make record-pointmaze CKPT='runs/PointMaze*ppo_pointmaze*1*/model.pt'   # 4 mp4 
 make sheet-pointmaze  CKPT='runs/PointMaze*ppo_pointmaze*1*/model.pt'   # contact sheet
 ```
 
-`figures/pointmaze_rollout.png` shows two successful episodes: the green ball reaches the red
-goal in 26 and 33 steps respectively. Note these are the *good* episodes — the policy succeeds
-about 42% of the time on that seed, exactly as §3 reports.
+**`figures/pointmaze_rollout.png` is the best evidence in this document for §4**, and it was
+not staged — it is just seed 1, episode 0, greedy, every tenth frame.
+
+The green ball drives straight at the red goal and is touching it by **t = 50**. Then it stops.
+For the next 120 frames the action decays to `[-0.00, +0.00]`, the ball does not move, and the
+return climbs by a steady +5.68 per ten steps: `G = +22.72` at t=50, `+56.59` at t=110,
+`+90.71` at t=170. It is parked just outside the 0.45 termination radius, farming `exp(−d)`
+forever. Ending the episode would stop the income.
+
+That is the loitering exploit, visible frame by frame. A policy optimising the task would have
+finished at t≈27 with a return near 16 — a *worse* score by the metric it is trained on.
 
 **Rendering needed a discovery.** MuJoCo has no window on a headless box. `MUJOCO_GL=osmesa`
 fails (no `libOSMesa`, and installing it needs root); `glfw` fails (no display). `egl` works —

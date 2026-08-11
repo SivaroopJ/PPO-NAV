@@ -34,7 +34,7 @@ from envs.grid_nav import ACTION_NAMES, GridNavConfig
 from ppo.config import coerce_env_kwargs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from eval import _ObsNormalizer  # noqa: E402  -- sibling script, not a package
+from eval import _ObsNormalizer, _checkpoint_obs_rms  # noqa: E402  -- sibling, not a package
 
 
 @dataclass
@@ -97,7 +97,7 @@ def build_policy(args: RecordArgs, env: gym.Env):
     agent.eval()
 
     transform = identity
-    rms = (ckpt.get("obs_rms") or [None])[0]
+    rms = _checkpoint_obs_rms(ckpt)
     if rms is not None:
         transform = _ObsNormalizer(rms)
 

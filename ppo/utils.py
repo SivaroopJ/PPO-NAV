@@ -120,27 +120,74 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
     return thunk
 
 
-def obs_rms_state(envs: gym.vector.VectorEnv) -> list[dict] | None:
-    """Running observation statistics, one dict per sub-env, or None.
-
-    These are LEARNED STATE, not hyperparameters. A policy trained on normalised
-    observations computes a different function if evaluated without the same
-    mean/var, so a checkpoint that omits them scores worse than the training
-    curve claims -- reproducibly, and with no error message. Hence
-    save_checkpoint stores them.
-    """
-    out = []
+def _normalize_obs_wrappers(envs: gym.vector.VectorEnv) -> list:
+    """Every NormalizeObservation wrapper in the sub-env stacks, in env order."""
+    found = []
     for sub in envs.unwrapped.envs:
         env = sub
         while isinstance(env, gym.Wrapper):
             if isinstance(env, gym.wrappers.NormalizeObservation):
-                out.append(
-                    {"mean": env.obs_rms.mean.copy(), "var": env.obs_rms.var.copy(),
-                     "count": float(env.obs_rms.count)}
-                )
+                found.append(env)
                 break
             env = env.env
-    return out or None
+    return found
+
+
+def share_obs_rms(envs: gym.vector.VectorEnv) -> None:
+    """Make all sub-envs share ONE set of observation statistics.
+
+    gymnasium's NormalizeObservation is a per-ENV wrapper, so N parallel envs
+    keep N independent running means and each normalises with statistics drawn
+    from 1/N of the data. SB3's VecNormalize keeps a single shared estimate, and
+    that difference is not academic: the reward-side version of it (per-sub-env
+    NormalizeReward) cost Pendulum -920 against -213 with it off, because the
+    envs disagreed about the scale most sharply early in training, exactly when
+    the policy is deciding how much to explore. See RESULTS_POINTMAZE.md section 2.
+
+    The vector-level gymnasium wrapper is NOT an option here: it asserts
+    `autoreset_mode in {AutoresetMode.NEXT_STEP}`, and this project runs
+    SAME_STEP (see make_vector_env). So instead every sub-env wrapper is handed
+    the SAME RunningMeanStd instance. RunningMeanStd.update mutates in place, so
+    the N updates per vector step all accumulate into one estimate -- the same
+    quantity VecNormalize maintains, just updated N times per step with one
+    sample each rather than once with N.
+
+    All wrappers start from identical zero/one statistics, so nothing is
+    discarded by overwriting them.
+
+    Only valid for SyncVectorEnv: sub-envs step sequentially in this process, so
+    the shared object needs no locking. AsyncVectorEnv runs sub-envs in separate
+    processes and each would silently get its own copy.
+    """
+    assert isinstance(
+        envs.unwrapped, gym.vector.SyncVectorEnv
+    ), "shared obs statistics require SyncVectorEnv; see the docstring"
+    wrappers = _normalize_obs_wrappers(envs)
+    if not wrappers:
+        return
+    shared = wrappers[0].obs_rms
+    for w in wrappers[1:]:
+        w.obs_rms = shared
+
+
+def obs_rms_state(envs: gym.vector.VectorEnv) -> dict | None:
+    """The shared running observation statistics, or None if not normalising.
+
+    These are LEARNED STATE, not hyperparameters. A policy trained on normalised
+    observations computes a different function if evaluated without the same
+    mean/var, so a checkpoint that omits them scores worse than the training
+    curve claims -- reproducibly, and with no error message. SB3 has the same
+    trap: evaluating its PointMaze policy without vecnormalize.pkl moved
+    Pendulum from -160 to -1300. Hence save_checkpoint stores them.
+    """
+    wrappers = _normalize_obs_wrappers(envs)
+    if not wrappers:
+        return None
+    rms = wrappers[0].obs_rms
+    assert all(
+        w.obs_rms is rms for w in wrappers
+    ), "sub-envs hold different statistics objects -- was share_obs_rms() called?"
+    return {"mean": rms.mean.copy(), "var": rms.var.copy(), "count": float(rms.count)}
 
 
 def make_vector_env(args: Args, run_name: str) -> gym.vector.VectorEnv:
@@ -164,6 +211,10 @@ def make_vector_env(args: Args, run_name: str) -> gym.vector.VectorEnv:
     assert isinstance(space, gym.spaces.Discrete) or (
         isinstance(space, gym.spaces.Box) and len(space.shape) == 1
     ), f"unsupported action space {space}; ppo/core.py implements Discrete and 1-D Box only"
+    if args.normalize_obs:
+        # Must run AFTER the sub-envs exist. See share_obs_rms for why this is
+        # not gym.wrappers.vector.NormalizeObservation.
+        share_obs_rms(envs)
     return envs
 
 

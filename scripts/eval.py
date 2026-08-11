@@ -63,6 +63,20 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
     return adapt_observations(gym.make(args.env_id, **kwargs))
 
 
+def _checkpoint_obs_rms(ckpt: dict) -> dict | None:
+    """The observation statistics in a checkpoint, whichever shape they are in.
+
+    Checkpoints written before share_obs_rms() stored a LIST, one entry per
+    sub-env, because each env kept its own statistics; those runs are read back
+    using env 0's, which is what they were saved as. Current checkpoints store a
+    single shared dict.
+    """
+    rms = ckpt.get("obs_rms")
+    if isinstance(rms, list):
+        return rms[0] if rms else None
+    return rms
+
+
 class _ObsNormalizer:
     """Replays a checkpoint's frozen observation statistics.
 
@@ -120,7 +134,7 @@ def evaluate(args: EvalArgs) -> dict:
         # Restore the observation statistics the policy was trained under. A
         # checkpoint from before this existed has no "obs_rms" key; a run with
         # normalize_obs=False stores None. Both mean "no transform".
-        rms = (ckpt.get("obs_rms") or [None])[0]
+        rms = _checkpoint_obs_rms(ckpt)
         if rms is not None:
             normalize = _ObsNormalizer(rms)
         elif saved.get("normalize_obs"):

@@ -151,15 +151,24 @@ Three traps, all of which bit during implementation and all now covered by
   that `exp(new_logp − old_logp)` is exactly 1 before any gradient step.
 * **Never clip the action before storing it.** The env clips; storing the clipped action makes
   the stored log-prob describe a different event and the ratio meaningless.
-* **`normalize_reward` is off for a measured reason.** gymnasium's `NormalizeReward` is
-  per-sub-env, so parallel envs disagree about the reward scale; it cost Pendulum −920 vs
-  −213. `normalize_obs` (also per-sub-env) is fine and is mandatory for continuous control.
-  Both must stay off for GridNav or its results become irreproducible.
+* **Normalisation statistics must be SHARED across sub-envs.** gymnasium's
+  `NormalizeObservation`/`NormalizeReward` are per-env wrappers, so N parallel envs keep N
+  disagreeing estimates; SB3's `VecNormalize` keeps one. On the reward side this cost Pendulum
+  −920 vs −213, and `normalize_reward` is now off for that measured reason. On the observation
+  side `share_obs_rms()` (called from `make_vector_env`) hands every sub-env the same
+  `RunningMeanStd`: Pendulum −210.7 → −175.4, PointMaze return 92.9 → 104.8, and the PointMaze
+  seed spread collapsed from 25.5 to **1.7**. Do not reach for
+  `gym.wrappers.vector.NormalizeObservation` — it asserts `NEXT_STEP` autoreset, which this
+  project cannot use. `share_obs_rms` asserts `SyncVectorEnv`, because `AsyncVectorEnv` would
+  give each process its own copy and silently reintroduce the bug.
+* `normalize_obs` is mandatory for continuous control and must stay **off** for GridNav, whose
+  observations are already one-hot in [0, 1] — turning it on makes `RESULTS.md` irreproducible.
 
-Observation statistics are saved into the checkpoint (`obs_rms`) and replayed frozen at
-evaluation. `scripts/eval.py` does the same for SB3's `vecnormalize.pkl` — without it the
-oracle is fed raw observations and scores −1300 instead of −160, which makes it worthless as
-an oracle. A handicapped oracle is worse than no oracle: it confirms whatever you believe.
+Observation statistics are saved into the checkpoint (`obs_rms`, a single shared dict; older
+checkpoints hold a per-env list and both are still read) and replayed frozen at evaluation.
+`scripts/eval.py` does the same for SB3's `vecnormalize.pkl` — without it the oracle is fed raw
+observations and scores −1300 instead of −160, which makes it worthless as an oracle. A
+handicapped oracle is worse than no oracle: it confirms whatever you already believe.
 * `GPU_NOTES.md` — why this workload stays on CPU (the K80s are unusable *and* the tensor math
   is ~9% of wall clock), plus the exact steps to enable CUDA on hardware where it makes sense.
 

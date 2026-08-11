@@ -211,3 +211,104 @@ def test_ratio_is_exactly_one_on_the_first_reevaluation(agent):
         ratio = (newlogprob - mb["logprobs"]).exp()
         assert ratio.shape == mb["logprobs"].shape
         assert torch.allclose(ratio, torch.ones_like(ratio), atol=1e-5)
+
+
+# ------------------------------------------------ shared observation statistics
+
+
+def _norm_args(**kw):
+    from ppo.config import Args
+
+    base = dict(
+        env_id="Pendulum-v1", exp_name="test", num_envs=4, num_steps=8,
+        total_timesteps=32, torch_threads=1, save_model=False, normalize_obs=True,
+    )
+    base.update(kw)
+    return Args(**base).finalize()
+
+
+def test_all_sub_envs_share_one_running_mean():
+    """gymnasium's NormalizeObservation is PER-ENV, so N envs would otherwise
+    each normalise using statistics from 1/N of the data. SB3's VecNormalize
+    keeps one shared estimate; this makes ours match."""
+    from ppo.utils import _normalize_obs_wrappers, make_vector_env
+
+    envs = make_vector_env(_norm_args(), "test")
+    wrappers = _normalize_obs_wrappers(envs)
+    assert len(wrappers) == 4
+    assert all(w.obs_rms is wrappers[0].obs_rms for w in wrappers), "statistics not shared"
+    envs.close()
+
+
+def test_shared_statistics_accumulate_every_sub_envs_samples():
+    """The count must grow by num_envs per vector step, not by 1."""
+    from ppo.utils import _normalize_obs_wrappers, make_vector_env
+
+    envs = make_vector_env(_norm_args(), "test")
+    rms = _normalize_obs_wrappers(envs)[0].obs_rms
+    envs.reset(seed=0)
+    before = rms.count
+    steps = 10
+    for _ in range(steps):
+        envs.step(np.stack([envs.single_action_space.sample() for _ in range(4)]))
+    # 4 envs x 10 steps of observations land in ONE estimate.
+    assert rms.count - before == pytest.approx(4 * steps, abs=1e-6)
+    envs.close()
+
+
+def test_unshared_statistics_would_diverge_between_envs():
+    """Positive control: without sharing, the per-env estimates really do differ,
+    so the test above is not vacuous."""
+    from ppo.utils import _normalize_obs_wrappers, make_vector_env
+
+    envs = make_vector_env(_norm_args(), "test")
+    wrappers = _normalize_obs_wrappers(envs)
+    from gymnasium.wrappers.utils import RunningMeanStd
+
+    for w in wrappers:  # undo the sharing
+        w.obs_rms = RunningMeanStd(shape=w.observation_space.shape, dtype=np.float64)
+    envs.reset(seed=0)
+    for _ in range(20):
+        envs.step(np.stack([envs.single_action_space.sample() for _ in range(4)]))
+    means = [w.obs_rms.mean for w in wrappers]
+    assert not all(np.allclose(m, means[0]) for m in means[1:]), "envs saw identical data?"
+    envs.close()
+
+
+def test_checkpoint_stores_a_single_shared_estimate():
+    from ppo.utils import make_vector_env, obs_rms_state
+
+    envs = make_vector_env(_norm_args(), "test")
+    envs.reset(seed=0)
+    for _ in range(5):
+        envs.step(np.stack([envs.single_action_space.sample() for _ in range(4)]))
+    state = obs_rms_state(envs)
+    assert isinstance(state, dict), "one shared estimate, not one per env"
+    assert set(state) == {"mean", "var", "count"}
+    # 4 envs x (1 reset observation + 5 steps), plus RunningMeanStd's 1e-4
+    # initial pseudo-count. Unshared, this would read 6 rather than 24.
+    assert state["count"] == pytest.approx(4 * 6 + 1e-4, abs=1e-3)
+    envs.close()
+
+
+def test_obs_rms_state_is_none_when_normalisation_is_off():
+    from ppo.utils import make_vector_env, obs_rms_state
+
+    envs = make_vector_env(_norm_args(normalize_obs=False), "test")
+    assert obs_rms_state(envs) is None
+    envs.close()
+
+
+def test_eval_reads_both_the_new_dict_and_the_old_list_form():
+    """Checkpoints written before sharing stored a list, one entry per sub-env."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from eval import _checkpoint_obs_rms
+
+    entry = {"mean": np.zeros(3), "var": np.ones(3), "count": 10.0}
+    assert _checkpoint_obs_rms({"obs_rms": entry}) is entry
+    assert _checkpoint_obs_rms({"obs_rms": [entry, "second"]}) is entry
+    assert _checkpoint_obs_rms({"obs_rms": None}) is None
+    assert _checkpoint_obs_rms({}) is None
