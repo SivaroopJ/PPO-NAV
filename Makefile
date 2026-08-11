@@ -56,6 +56,40 @@ gridnav: ## YOUR PPO on GridNav-v0, 3 seeds
 sb3: ## SB3 oracle on GridNav-v0, 3 seeds
 	@for s in $(SEEDS); do $(NICE) $(PY) scripts/train_sb3.py --config configs/gridnav_v0.yaml --seed $$s || exit 1; done
 
+pendulum: ## STAGE A gate for continuous actions — 3 seeds, ~30 min in parallel
+	@for s in $(SEEDS); do $(NICE) $(PY) -m ppo.train --config configs/pendulum.yaml --seed $$s || exit 1; done
+
+pointmaze: ## YOUR PPO on PointMaze UMaze (dense), 3 seeds
+	@for s in $(SEEDS); do $(NICE) $(PY) -m ppo.train --config configs/pointmaze.yaml --seed $$s || exit 1; done
+
+sb3-pointmaze: ## SB3 oracle on PointMaze, same config, 3 seeds
+	@for s in $(SEEDS); do $(NICE) $(PY) scripts/train_sb3.py --config configs/pointmaze.yaml --seed $$s || exit 1; done
+
+baseline-pointmaze: ## random-policy reference on PointMaze
+	$(PY) scripts/eval.py --policy random --env-id PointMaze_UMazeDense-v3 \
+	    --env-kwargs continuing_task False --episodes 200 --seed 0 \
+	    --out-json runs/pointmaze_random_baseline.json
+
+plot-pointmaze: ## ours vs SB3 vs random on PointMaze
+	$(PY) scripts/plot_curves.py \
+	    --runs 'runs/PointMaze*__ppo_pointmaze__*' 'runs/sb3__PointMaze*' \
+	    --labels 'ours (PPO)' 'SB3 PPO (oracle)' \
+	    --baseline-json runs/pointmaze_random_baseline.json \
+	    --title 'PointMaze UMaze (dense) — episodic return' \
+	    --out figures/pointmaze_ppo_vs_sb3.png
+
+# MuJoCo rendering needs a GL backend, and EGL here needs the GPUs VISIBLE --
+# so these two targets deliberately undo the Makefile-wide CUDA lockout. They
+# render only; no tensor op ever touches the GPU. See GPU_NOTES.md.
+record-pointmaze: ## mp4 of the trained PointMaze policy.  make record-pointmaze CKPT='runs/PointMaze*ppo_pointmaze*1*/model.pt'
+	CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl $(PY) scripts/record.py --checkpoint '$(CKPT)' \
+	    --mode video --episodes 3 --out videos/pointmaze_ppo
+
+sheet-pointmaze: ## contact sheet of the trained PointMaze policy
+	CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl $(PY) scripts/record.py --checkpoint '$(CKPT)' \
+	    --mode contact-sheet --episodes 2 --stride 6 --max-frames 18 \
+	    --out figures/pointmaze_rollout
+
 baseline: ## random-policy reference number
 	$(PY) scripts/eval.py --policy random --env-id GridNav-v0 --episodes 2000 --seed 0 --out-json runs/random_baseline.json
 

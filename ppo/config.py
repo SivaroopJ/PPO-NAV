@@ -100,6 +100,21 @@ class Args:
     env: GridNavConfig = field(default_factory=GridNavConfig)
     """env kwargs, applied only when env_id starts with 'GridNav'. tyro exposes
     these as --env.size, --env.shaping, ..."""
+    env_kwargs: dict[str, Any] = field(default_factory=dict)
+    """NEW. gym.make kwargs for NON-GridNav envs, e.g. PointMaze's
+    continuing_task. Kept separate from `env` because that one is a typed
+    GridNavConfig and these are per-environment."""
+    normalize_obs: bool = False
+    """NEW. Running mean/std normalisation of observations, plus a clip to +-10.
+
+    MUST stay False for GridNav: its observations are already one-hot in [0, 1],
+    and turning this on would make every number in RESULTS.md irreproducible.
+    Effectively MANDATORY for continuous control, where observations are
+    unbounded physical quantities -- feeding those raw into tanh saturates the
+    first layer and the network never learns. Detail #14 of the 37."""
+    normalize_reward: bool = False
+    """NEW. Running-std reward scaling, plus a clip to +-10. Detail #15.
+    Separate flag from normalize_obs because it is far less often needed."""
 
     # --- filled in at runtime ------------------------------------------------
     batch_size: int = 0
@@ -177,6 +192,39 @@ def parse_args(argv: list[str] | None = None) -> Args:
             base.exp_name = base.exp_name or path.stem
 
     return tyro.cli(Args, default=base, args=rest).finalize()
+
+
+def coerce_env_kwargs(raw: dict) -> dict:
+    """Turn CLI strings into real Python scalars.
+
+    tyro types an untyped `dict` field's values as `str`, so
+    `--env-kwargs continuing_task False` yields the STRING "False" -- which is
+    truthy. Passed to gym.make, PointMaze's `if not self.continuing_task`
+    silently takes the wrong branch and you evaluate a continuing task while
+    believing it is episodic. That produced a random baseline with 25% success
+    and a mean episode length of exactly 300.0, which is self-contradictory:
+    an episode that reaches the goal must end before the limit.
+
+    YAML configs are unaffected -- yaml.safe_load already gives real bools --
+    so this is only needed on the CLI path.
+    """
+    out = {}
+    for key, value in raw.items():
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("true", "false"):
+                value = low == "true"
+            elif low in ("none", "null"):
+                value = None
+            else:
+                for cast in (int, float):
+                    try:
+                        value = cast(value)
+                        break
+                    except ValueError:
+                        pass
+        out[key] = value
+    return out
 
 
 def to_dict(args: Args) -> dict:

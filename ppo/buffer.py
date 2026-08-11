@@ -109,9 +109,17 @@ class RolloutBuffer:
         obs_shape: tuple[int, ...],
         action_shape: tuple[int, ...],
         device: torch.device,
+        action_dtype: torch.dtype = torch.long,
     ) -> None:
         """Allocate obs, actions, logprobs, rewards, dones, values.
-        cleanrl ppo.py:171-176."""
+        cleanrl ppo.py:171-176.
+
+        `action_dtype` is torch.long for Discrete and torch.float32 for Box.
+        Leaving it long on a continuous env silently TRUNCATES every action to
+        an integer -- the policy would still train, on actions the env never
+        saw. Nothing else here is action-type-dependent; compute_gae is
+        untouched.
+        """
         #raise NotImplementedError("buffer.py step 2: see cleanrl ppo.py:171-176")
         self.num_steps = num_steps
         self.num_envs = num_envs
@@ -126,7 +134,7 @@ class RolloutBuffer:
         self.actions = torch.zeros(
             (num_steps, num_envs) + action_shape,
             device = device,
-            dtype = torch.long,
+            dtype = action_dtype,
         )
 
         self.logprobs = torch.zeros(
@@ -248,7 +256,15 @@ class RolloutBuffer:
         minibatch_size = batch_size // num_minibatches
 
         b_obs = self.obs.reshape((-1,) + self.obs.shape[2:])
-        b_actions = self.actions.reshape(-1)
+        # Keep the ACTION dimensions. reshape(-1) is right for Discrete, whose
+        # action_shape is (), and silently wrong for Box: a (T, N, act_dim)
+        # buffer would flatten to (T*N*act_dim,), so mb_inds would index across
+        # timesteps and every action would be paired with the wrong log-prob.
+        # On act_dim=1 it does not even change the element count -- it just
+        # drops the trailing 1, and log_prob then broadcasts (B, 1) against
+        # (B,) to (B, B). That produces a finite, plausible-looking loss and an
+        # approx_kl of ~90 with clipfrac pinned at 1.0. cleanrl ppo.py:236.
+        b_actions = self.actions.reshape((-1,) + self.actions.shape[2:])
         b_logprobs = self.logprobs.reshape(-1)
         b_advantages = self.advantages.reshape(-1)
         b_returns = self.returns.reshape(-1)

@@ -25,6 +25,11 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 video = ["moviepy>=2.0", "imageio-ffmpeg>=0.5"]
+# PointMaze and friends. Kept out of the base deps because mujoco is a ~50MB
+# install that nothing in the GridNav half of the project needs. MuJoCo is CPU
+# physics -- no CUDA, no system packages. Rendering DOES need a GL backend:
+# MUJOCO_GL=egl works here, but only with the GPUs visible (see GPU_NOTES.md).
+robotics = ["gymnasium-robotics>=1.4.2"]
 
 [tool.setuptools]
 packages = ["ppo", "envs"]

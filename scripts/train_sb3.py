@@ -35,8 +35,10 @@ import torch.nn as nn
 from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.logger import configure
+from stable_baselines3.common.vec_env import VecNormalize
 
 import envs  # noqa: F401  -- registers GridNav-v0
+from envs.adapters import adapt_observations
 from ppo.config import parse_args, save_config
 
 
@@ -46,10 +48,37 @@ def main() -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
     save_config(args, run_dir / "config.yaml")
 
-    env_kwargs = asdict(args.env) if args.env_id.startswith("GridNav") else {}
-    vec_env = make_vec_env(
-        args.env_id, n_envs=args.num_envs, seed=args.seed, env_kwargs=env_kwargs
+    if args.env_id.startswith(("PointMaze", "AntMaze")):
+        import gymnasium as gym
+        import gymnasium_robotics
+
+        gym.register_envs(gymnasium_robotics)
+
+    env_kwargs = (
+        asdict(args.env) if args.env_id.startswith("GridNav") else dict(args.env_kwargs)
     )
+    # Flatten Dict observations here rather than switching SB3 to
+    # MultiInputPolicy: it puts BOTH agents on byte-identical 8-dim inputs, and
+    # a comparison where the oracle sees a different observation is not a
+    # comparison. adapt_observations is a no-op on GridNav and classic control.
+    vec_env = make_vec_env(
+        args.env_id,
+        n_envs=args.num_envs,
+        seed=args.seed,
+        env_kwargs=env_kwargs,
+        wrapper_class=adapt_observations,
+    )
+    if args.normalize_obs or args.normalize_reward:
+        # Our side normalises per sub-env inside make_env; SB3's equivalent is
+        # VecNormalize. Same statistics, same clip bounds -- see ppo/utils.py.
+        vec_env = VecNormalize(
+            vec_env,
+            norm_obs=args.normalize_obs,
+            norm_reward=args.normalize_reward,
+            clip_obs=10.0,
+            clip_reward=10.0,
+            gamma=args.gamma,
+        )
 
     model = PPO(
         "MlpPolicy",
@@ -86,6 +115,10 @@ def main() -> Path:
     model.set_logger(configure(str(run_dir), ["stdout", "csv", "tensorboard"]))
     model.learn(total_timesteps=args.total_timesteps, progress_bar=False)
     model.save(str(run_dir / "model.zip"))
+    if isinstance(vec_env, VecNormalize):
+        # Same reason our checkpoint carries obs_rms: without these statistics
+        # the saved policy evaluates a different function than it trained.
+        vec_env.save(str(run_dir / "vecnormalize.pkl"))
     print(f"done: {run_dir}")
     return run_dir
 

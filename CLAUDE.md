@@ -132,6 +132,34 @@ Two issues previously listed here are **fixed**: phantom zero-length episode rec
 * `PLAN_POINTMAZE.md` — staged plan for continuous actions and the PointMaze benchmark,
   with verified `gymnasium-robotics` 1.4.2 facts (note: the *unsuffixed* `PointMaze_*-v3` ids
   are the **sparse** ones, and `continuing_task=True` means episodes never terminate).
+* `RESULTS_POINTMAZE.md` — the execution of that plan. Continuous PPO works; ours matches the
+  SB3 oracle on PointMaze. Read §4 before quoting any PointMaze return: dense reward plus
+  `continuing_task=False` makes **return a perverse objective** — reaching the goal ends the
+  episode and forfeits the rest, so both agents learn to loiter near it instead.
+
+## Continuous actions
+
+`ActorCritic(..., continuous=True)` swaps `Categorical` for `Normal` with a state-independent
+`actor_logstd` parameter; the discrete path is untouched and GridNav stays reproducible.
+Three traps, all of which bit during implementation and all now covered by
+`tests/test_core_continuous.py`:
+
+* **`RolloutBuffer.minibatches` must keep the action dimension.** `actions.reshape(-1)` is
+  right for `Discrete` and silently wrong for `Box` — on `act_dim=1` it merely drops the
+  trailing 1, `log_prob` then broadcasts `(B,1)` against `(B,)` to `(B,B)`, and you get a
+  finite loss with `approx_kl` ≈ 90 and `clipfrac` pinned at 1.0. The invariant to test is
+  that `exp(new_logp − old_logp)` is exactly 1 before any gradient step.
+* **Never clip the action before storing it.** The env clips; storing the clipped action makes
+  the stored log-prob describe a different event and the ratio meaningless.
+* **`normalize_reward` is off for a measured reason.** gymnasium's `NormalizeReward` is
+  per-sub-env, so parallel envs disagree about the reward scale; it cost Pendulum −920 vs
+  −213. `normalize_obs` (also per-sub-env) is fine and is mandatory for continuous control.
+  Both must stay off for GridNav or its results become irreproducible.
+
+Observation statistics are saved into the checkpoint (`obs_rms`) and replayed frozen at
+evaluation. `scripts/eval.py` does the same for SB3's `vecnormalize.pkl` — without it the
+oracle is fed raw observations and scores −1300 instead of −160, which makes it worthless as
+an oracle. A handicapped oracle is worse than no oracle: it confirms whatever you believe.
 * `GPU_NOTES.md` — why this workload stays on CPU (the K80s are unusable *and* the tensor math
   is ~9% of wall clock), plus the exact steps to enable CUDA on hardware where it makes sense.
 

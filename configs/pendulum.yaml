@@ -1,0 +1,45 @@
+# STAGE A GATE for continuous actions (PLAN_POINTMAZE.md §4).
+#
+# Pendulum-v1 is built into gymnasium: no dependency, no walls, no sparsity,
+# no physics surprises. If the Gaussian policy head is wrong it fails HERE,
+# where nothing else can be blamed -- which is the whole reason this config
+# exists before PointMaze does.
+#
+# Hyperparameters are cleanrl's ppo_continuous_action.py defaults, except
+# num_envs (1 -> 4, this box has cores to spare and it keeps the batch shape
+# familiar). Note gamma 0.9, not 0.99: Pendulum's reward is dense and the
+# useful horizon is short.
+#
+#   python -m ppo.train --config configs/pendulum.yaml --seed 1
+#
+# Target: >= -250 mean episodic return over the last 10%. cleanrl documents
+# ~-200 at 1M steps. Random scores about -1200.
+exp_name: ppo_pendulum
+env_id: Pendulum-v1
+total_timesteps: 1000000
+num_envs: 4
+num_steps: 512           # batch 2048, minibatch 64
+learning_rate: 3.0e-4
+anneal_lr: true
+gamma: 0.9
+gae_lambda: 0.95
+update_epochs: 10
+num_minibatches: 32
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.0            # an entropy BONUS on a Gaussian inflates variance
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+normalize_obs: true
+# normalize_reward: MEASURED to be actively harmful here, and it cost a day to
+# find. With it on, all three seeds score -920/-245/-1084; with it off they
+# score -213/-201/-218. gymnasium's NormalizeReward keeps its running return
+# statistics PER SUB-ENV, so four envs disagree about the reward scale; SB3's
+# VecNormalize keeps ONE shared set and does not suffer. The symptom is a
+# Gaussian std that collapses to ~0.09 (SB3 stabilises at 0.24) -- confident
+# convergence to a bad policy. See RESULTS_POINTMAZE.md section 2.
+normalize_reward: false
+torch_threads: 2

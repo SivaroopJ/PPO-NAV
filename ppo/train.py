@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import gymnasium as gym
 import numpy as np
 import torch
 import torch.nn as nn
@@ -31,7 +32,13 @@ import torch.optim as optim
 from ppo.buffer import RolloutBuffer
 from ppo.config import Args, parse_args
 from ppo.core import ActorCritic, explained_variance
-from ppo.utils import Logger, make_vector_env, save_checkpoint, setup_runtime
+from ppo.utils import (
+    Logger,
+    make_vector_env,
+    obs_rms_state,
+    save_checkpoint,
+    setup_runtime,
+)
 
 
 def train(args: Args) -> Path:
@@ -41,14 +48,25 @@ def train(args: Args) -> Path:
 
     envs = make_vector_env(args, run_dir.name)
     obs_shape = envs.single_observation_space.shape
-    n_actions = int(envs.single_action_space.n)
+    # Discrete -> `n` categories; Box -> `shape[0]` means for a Gaussian policy.
+    continuous = isinstance(envs.single_action_space, gym.spaces.Box)
+    n_actions = (
+        int(envs.single_action_space.shape[0])
+        if continuous
+        else int(envs.single_action_space.n)
+    )
 
-    agent = ActorCritic(int(np.prod(obs_shape)), n_actions).to(device)
+    agent = ActorCritic(int(np.prod(obs_shape)), n_actions, continuous=continuous).to(device)
     # eps=1e-5, NOT torch's 1e-8 default. Detail #3 of the 37 -- it matters.
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
     buffer = RolloutBuffer(
-        args.num_steps, args.num_envs, obs_shape, envs.single_action_space.shape, device
+        args.num_steps,
+        args.num_envs,
+        obs_shape,
+        envs.single_action_space.shape,
+        device,
+        action_dtype=torch.float32 if continuous else torch.long,
     )
     rng = np.random.default_rng(args.seed)
 
@@ -192,7 +210,9 @@ def train(args: Args) -> Path:
             for mb in buffer.minibatches(args.num_minibatches, rng):
                 _, newlogprob, entropy, newvalue = agent.get_action_and_value(
                     mb["obs"],
-                    mb["actions"].long(),
+                    # Discrete indexes a Categorical and must be long; a
+                    # continuous action is already float and must NOT be cast.
+                    mb["actions"] if continuous else mb["actions"].long(),
                 )
 
                 logratio = newlogprob - mb["logprobs"]
@@ -307,7 +327,9 @@ def train(args: Args) -> Path:
         )
 
     if args.save_model:
-        save_checkpoint(run_dir / "model.pt", agent, args, global_step)
+        save_checkpoint(
+            run_dir / "model.pt", agent, args, global_step, obs_rms=obs_rms_state(envs)
+        )
     envs.close()
     logger.close()
     print(f"done: {run_dir}  ({logger.n_episodes} episodes)")

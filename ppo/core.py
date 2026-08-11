@@ -22,6 +22,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions.categorical import Categorical
+from torch.distributions.normal import Normal
 
 
 def layer_init(layer: nn.Linear, std: float = np.sqrt(2.0), bias_const: float = 0.0) -> nn.Linear:
@@ -58,11 +59,30 @@ class ActorCritic(nn.Module):
     because there is no observation normalisation here.
     """
 
-    def __init__(self, obs_dim: int, n_actions: int, hidden: int = 64) -> None:
+    def __init__(
+        self, obs_dim: int, n_actions: int, hidden: int = 64, continuous: bool = False
+    ) -> None:
         super().__init__()
         #raise NotImplementedError(
         #    "core.py step 1: build self.critic and self.actor. See cleanrl ppo.py:100-116."
         #)
+        # CONTINUOUS BRANCH. Reference is cleanrl ppo_continuous_action.py, not
+        # ppo.py. The trunk, the widths and the init gains are IDENTICAL -- the
+        # only differences are what the head means and how a distribution is
+        # built from it:
+        #   discrete:   head -> n_actions logits  -> Categorical
+        #   continuous: head -> n_actions MEANS   -> Normal(mean, logstd.exp())
+        # 64x64 tanh is the standard width for continuous control (cleanrl uses
+        # it for the whole MuJoCo suite, SB3's MlpPolicy defaults to it), so
+        # nothing here needs to grow for PointMaze.
+        self.continuous = continuous
+        if continuous:
+            # STATE-INDEPENDENT log std, one per action dimension, shared across
+            # states. A std predicted per-state is a well-known route to entropy
+            # collapse. Stored as a log so the parameter is unconstrained while
+            # the std it implies stays positive. zeros -> std 1.0 at init.
+            self.actor_logstd = nn.Parameter(torch.zeros(1, n_actions))
+
         self.critic = nn.Sequential(
             layer_init(nn.Linear(np.array(obs_dim).prod(),hidden)),
             nn.Tanh(),
@@ -106,8 +126,33 @@ class ActorCritic(nn.Module):
 
         Use Categorical(logits=...), not Categorical(probs=softmax(...)) — the
         logits path is numerically stabler.
+
+        CONTINUOUS: shapes become (B, act_dim) for the action, (B,) for log_prob
+        and entropy. Both are SUMMED over the action dimensions, because the
+        dimensions are modelled as independent and the joint log-probability of
+        independent variables is the sum of the marginals. Forgetting the sum
+        leaves a (B, act_dim) log_prob that broadcasts silently against the
+        (B,) advantages and quietly optimises the wrong objective.
         """
         #raise NotImplementedError("core.py step 3: see cleanrl ppo.py:121-126")
+        if self.continuous:
+            mean = self.actor(x)
+            std = self.actor_logstd.expand_as(mean).exp()
+            probs = Normal(mean, std)
+            if action is None:
+                action = probs.sample()
+            # NOTE: the action is deliberately NOT clipped here. The env clips it
+            # (PointMaze does so in point.py). Storing a clipped action would make
+            # the stored log_prob inconsistent with the stored action, and the
+            # ratio exp(new - old) meaningless -- the continuous analogue of
+            # resampling in the update.
+            return (
+                action,
+                probs.log_prob(action).sum(1),
+                probs.entropy().sum(1),
+                self.critic(x),
+            )
+
         logits = self.actor(x)
         probs = Categorical(logits=logits)
         if action is None:
@@ -124,12 +169,24 @@ class ActorCritic(nn.Module):
         deterministic=True -> argmax over logits instead of sampling. Use it for
         evaluation and for recording video; a sampled policy looks drunk on
         video even when it is good.
+
+        CONTINUOUS: deterministic means the MEAN of the Gaussian, which is its
+        mode. There is no argmax to take.
         """
         #raise NotImplementedError("core.py step 4: no cleanrl equivalent")
         x = torch.as_tensor(obs_np, dtype=torch.float32, device=next(self.parameters()).device)
+
+        if self.continuous:
+            mean = self.actor(x)
+            if deterministic:
+                action = mean
+            else:
+                action = Normal(mean, self.actor_logstd.expand_as(mean).exp()).sample()
+            return action.cpu().numpy()
+
         logits = self.actor(x)
 
-        if deterministic: 
+        if deterministic:
             action = torch.argmax(logits, dim=-1)
         else:
             action = Categorical(logits=logits).sample()

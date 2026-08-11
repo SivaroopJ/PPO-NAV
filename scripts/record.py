@@ -19,6 +19,7 @@ on video even when it is good.
 from __future__ import annotations
 
 import glob
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -28,7 +29,12 @@ import numpy as np
 import tyro
 
 import envs  # noqa: F401  -- registers GridNav-v0
+from envs.adapters import adapt_observations
 from envs.grid_nav import ACTION_NAMES, GridNavConfig
+from ppo.config import coerce_env_kwargs
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eval import _ObsNormalizer  # noqa: E402  -- sibling script, not a package
 
 
 @dataclass
@@ -37,6 +43,9 @@ class RecordArgs:
     """path to model.pt; omit to record a random policy"""
     env_id: str = "GridNav-v0"
     env: GridNavConfig = field(default_factory=GridNavConfig)
+    env_kwargs: dict = field(default_factory=dict)
+    """gym.make kwargs for non-GridNav envs. Read from the checkpoint when one
+    is given, so a PointMaze policy is recorded on the setting it trained on."""
     mode: Literal["video", "contact-sheet", "ascii"] = "video"
     episodes: int = 3
     seed: int = 0
@@ -46,12 +55,30 @@ class RecordArgs:
     """bump to 64 for anything embedded in a report"""
     max_frames: int = 24
     """contact-sheet only"""
+    stride: int = 1
+    """contact-sheet only: keep every Nth frame. Use ~8 on PointMaze, whose
+    episodes run to 300 steps."""
+
+
+def _describe(action) -> str:
+    """Caption for one action. Discrete gets a name, continuous gets numbers."""
+    arr = np.asarray(action)
+    if arr.ndim == 0:
+        return ACTION_NAMES[int(arr)]
+    return "[" + ",".join(f"{v:+.2f}" for v in arr.ravel()) + "]"
 
 
 def build_policy(args: RecordArgs, env: gym.Env):
+    """Returns (policy_fn, obs_transform). obs_transform is identity unless the
+    checkpoint was trained with normalize_obs, in which case the SAME frozen
+    statistics must be replayed or the policy is being shown inputs it never
+    saw -- which looks like a bad policy on video rather than a bug."""
+    identity = lambda o: o  # noqa: E731
+    continuous = isinstance(env.action_space, gym.spaces.Box)
+
     if not args.checkpoint:
         env.action_space.seed(args.seed)
-        return lambda obs: env.action_space.sample()
+        return (lambda obs: env.action_space.sample()), identity
 
     import torch
 
@@ -61,39 +88,87 @@ def build_policy(args: RecordArgs, env: gym.Env):
     if not matches:
         raise SystemExit(f"no checkpoint matches {args.checkpoint!r}")
     ckpt = torch.load(matches[-1], map_location="cpu", weights_only=False)
+
+    n_actions = int(env.action_space.shape[0]) if continuous else int(env.action_space.n)
     agent = ActorCritic(
-        int(np.prod(env.observation_space.shape)), int(env.action_space.n)
+        int(np.prod(env.observation_space.shape)), n_actions, continuous=continuous
     )
     agent.load_state_dict(ckpt["state_dict"])
     agent.eval()
-    return lambda obs: int(agent.act(obs, deterministic=args.deterministic))
+
+    transform = identity
+    rms = (ckpt.get("obs_rms") or [None])[0]
+    if rms is not None:
+        transform = _ObsNormalizer(rms)
+
+    if continuous:
+        low, high = env.action_space.low, env.action_space.high
+        policy = lambda obs: np.clip(  # noqa: E731
+            agent.act(obs, deterministic=args.deterministic), low, high
+        )
+    else:
+        policy = lambda obs: int(agent.act(obs, deterministic=args.deterministic))  # noqa: E731
+    return policy, transform
+
+
+def checkpoint_env_settings(args: RecordArgs) -> RecordArgs:
+    """Record the policy on what it TRAINED on, not on the CLI defaults."""
+    if not args.checkpoint:
+        return args
+    import torch
+
+    matches = sorted(glob.glob(args.checkpoint))
+    if not matches:
+        raise SystemExit(f"no checkpoint matches {args.checkpoint!r}")
+    saved = torch.load(matches[-1], map_location="cpu", weights_only=False)["args"]
+    args.env_id = saved.get("env_id", args.env_id)
+    if not args.env_kwargs:
+        args.env_kwargs = saved.get("env_kwargs", {}) or {}
+    return args
 
 
 def make_env(args: RecordArgs, render_mode: str) -> gym.Env:
-    cfg = asdict(args.env) | {"cell_px": args.cell_px}
-    kwargs = cfg if args.env_id.startswith("GridNav") else {}
-    return gym.make(args.env_id, render_mode=render_mode, **kwargs)
+    if args.env_id.startswith(("PointMaze", "AntMaze")):
+        # MuJoCo needs an OpenGL backend for rgb_array; there is no window on a
+        # headless box. egl works here but only with the GPUs visible, so a bare
+        # CUDA_VISIBLE_DEVICES="" (what the Makefile exports) breaks rendering.
+        import os
+
+        os.environ.setdefault("MUJOCO_GL", "egl")
+        if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+            del os.environ["CUDA_VISIBLE_DEVICES"]
+        import gymnasium_robotics
+
+        gym.register_envs(gymnasium_robotics)
+
+    if args.env_id.startswith("GridNav"):
+        kwargs = asdict(args.env) | {"cell_px": args.cell_px}
+    else:
+        # See ppo.config.coerce_env_kwargs: tyro hands us "False" as a string.
+        kwargs = coerce_env_kwargs(dict(args.env_kwargs))
+    # Dict observations (PointMaze) must be flattened exactly as in training.
+    return adapt_observations(gym.make(args.env_id, render_mode=render_mode, **kwargs))
 
 
 def run_ascii(args: RecordArgs) -> None:
     env = make_env(args, "ansi")
-    policy = build_policy(args, env)
+    policy, transform = build_policy(args, env)
     for ep in range(args.episodes):
         obs, _ = env.reset(seed=args.seed + ep)
         total, step, done = 0.0, 0, False
         print(f"\n=== episode {ep} ===\n{env.render()}")
         while not done:
-            action = policy(obs)
+            action = policy(transform(obs))
             obs, reward, terminated, truncated, info = env.step(action)
             total += reward
             step += 1
             done = terminated or truncated
             print(
-                f"\nt={step:>2}  a={ACTION_NAMES[action]:<5} r={reward:+.2f} "
+                f"\nt={step:>2}  a={_describe(action):<5} r={reward:+.2f} "
                 f"return={total:+.2f}\n{env.render()}"
             )
         print(
-            f"--> {'GOAL' if info.get('is_success') else 'timeout'} "
+            f"--> {'GOAL' if info.get('is_success', info.get('success')) else 'timeout'} "
             f"in {step} steps, return {total:+.3f}"
         )
     env.close()
@@ -106,19 +181,23 @@ def run_contact_sheet(args: RecordArgs) -> None:
     import matplotlib.pyplot as plt
 
     env = make_env(args, "rgb_array")
-    policy = build_policy(args, env)
+    policy, transform = build_policy(args, env)
     frames = []
     for ep in range(args.episodes):
         obs, _ = env.reset(seed=args.seed + ep)
         frames.append((env.render(), f"ep{ep} t=0", 0.0))
         total, step, done = 0.0, 0, False
+        # Long-horizon envs (PointMaze allows 300 steps) would fill the sheet
+        # from one episode; sample every `stride`-th frame instead.
+        stride = max(1, args.stride)
         while not done and len(frames) < args.max_frames:
-            action = policy(obs)
+            action = policy(transform(obs))
             obs, reward, terminated, truncated, _ = env.step(action)
             total += reward
             step += 1
             done = terminated or truncated
-            frames.append((env.render(), f"ep{ep} t={step} {ACTION_NAMES[action]}", total))
+            if step % stride == 0 or done:
+                frames.append((env.render(), f"ep{ep} t={step} {_describe(action)}", total))
         if len(frames) >= args.max_frames:
             break
     env.close()
@@ -153,12 +232,12 @@ def run_video(args: RecordArgs) -> None:
         name_prefix="rollout",
         disable_logger=True,
     )
-    policy = build_policy(args, env)
+    policy, transform = build_policy(args, env)
     for ep in range(args.episodes):
         obs, _ = env.reset(seed=args.seed + ep)
         done = False
         while not done:
-            obs, _, terminated, truncated, _ = env.step(policy(obs))
+            obs, _, terminated, truncated, _ = env.step(policy(transform(obs)))
             done = terminated or truncated
     env.close()
     written = sorted(out.glob("*.mp4"))
@@ -166,6 +245,7 @@ def run_video(args: RecordArgs) -> None:
 
 
 def main(args: RecordArgs) -> None:
+    args = checkpoint_env_settings(args)
     {"ascii": run_ascii, "contact-sheet": run_contact_sheet, "video": run_video}[args.mode](args)
 
 

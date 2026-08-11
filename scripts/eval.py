@@ -28,6 +28,7 @@ import tyro
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
 from envs.grid_nav import GridNavConfig
+from ppo.config import coerce_env_kwargs
 
 
 @dataclass
@@ -43,11 +44,42 @@ class EvalArgs:
     out_json: str | None = None
     torch_threads: int = 2
     quiet: bool = False
+    env_kwargs: dict = field(default_factory=dict)
+    """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
+    Taken from the checkpoint for --policy checkpoint; pass explicitly for
+    --policy random / sb3 so the baseline matches the trained setting."""
 
 
-def _build_env(args: EvalArgs, env_cfg: dict) -> gym.Env:
-    kwargs = env_cfg if args.env_id.startswith("GridNav") else {}
+def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) -> gym.Env:
+    if args.env_id.startswith("PointMaze") or args.env_id.startswith("AntMaze"):
+        import gymnasium_robotics
+
+        gym.register_envs(gymnasium_robotics)
+    kwargs = (
+        env_cfg
+        if args.env_id.startswith("GridNav")
+        else coerce_env_kwargs(dict(env_kwargs or {}))
+    )
     return adapt_observations(gym.make(args.env_id, **kwargs))
+
+
+class _ObsNormalizer:
+    """Replays a checkpoint's frozen observation statistics.
+
+    Evaluation must apply the SAME transform training applied, or the policy is
+    being asked about inputs it never saw. Frozen, not running: evaluation must
+    not update the statistics, or the first few episodes score differently from
+    the last few. Mirrors gymnasium's NormalizeObservation, plus the +-10 clip.
+    """
+
+    def __init__(self, rms: dict, epsilon: float = 1e-8):  # SB3 uses 1e-8 too
+        self.mean = np.asarray(rms["mean"], dtype=np.float64)
+        self.var = np.asarray(rms["var"], dtype=np.float64)
+        self.epsilon = epsilon
+
+    def __call__(self, obs: np.ndarray) -> np.ndarray:
+        z = (np.asarray(obs, dtype=np.float64) - self.mean) / np.sqrt(self.var + self.epsilon)
+        return np.clip(z, -10.0, 10.0).astype(np.float32)
 
 
 def evaluate(args: EvalArgs) -> dict:
@@ -56,6 +88,8 @@ def evaluate(args: EvalArgs) -> dict:
     torch.set_num_threads(args.torch_threads)
 
     env_cfg = asdict(args.env)
+    env_kwargs: dict = {}
+    normalize = None
     policy_fn = None
 
     if args.policy == "checkpoint":
@@ -69,26 +103,79 @@ def evaluate(args: EvalArgs) -> dict:
         # silently evaluating a 5x5 policy on 8x8 would be a plausible-looking lie.
         if saved.get("env_id", "").startswith("GridNav"):
             env_cfg = {**saved.get("env", {}), **_explicit_env_overrides()}
+        env_kwargs = saved.get("env_kwargs", {}) or {}
         args.env_id = saved.get("env_id", args.env_id)
-        env = _build_env(args, env_cfg)
-        agent = ActorCritic(int(np.prod(env.observation_space.shape)), int(env.action_space.n))
+        env = _build_env(args, env_cfg, env_kwargs)
+
+        continuous = isinstance(env.action_space, gym.spaces.Box)
+        n_actions = (
+            int(env.action_space.shape[0]) if continuous else int(env.action_space.n)
+        )
+        agent = ActorCritic(
+            int(np.prod(env.observation_space.shape)), n_actions, continuous=continuous
+        )
         agent.load_state_dict(ckpt["state_dict"])
         agent.eval()
-        policy_fn = lambda obs: int(agent.act(obs, deterministic=args.deterministic))  # noqa: E731
+
+        # Restore the observation statistics the policy was trained under. A
+        # checkpoint from before this existed has no "obs_rms" key; a run with
+        # normalize_obs=False stores None. Both mean "no transform".
+        rms = (ckpt.get("obs_rms") or [None])[0]
+        if rms is not None:
+            normalize = _ObsNormalizer(rms)
+        elif saved.get("normalize_obs"):
+            raise SystemExit(
+                "checkpoint was trained with normalize_obs=True but carries no obs_rms; "
+                "evaluating it would silently score a different function"
+            )
+
+        if continuous:
+            low, high = env.action_space.low, env.action_space.high
+            # The env clips anyway; doing it here keeps the recorded action and
+            # the executed action identical, which matters for video.
+            policy_fn = lambda obs: np.clip(  # noqa: E731
+                agent.act(obs, deterministic=args.deterministic), low, high
+            )
+        else:
+            policy_fn = lambda obs: int(  # noqa: E731
+                agent.act(obs, deterministic=args.deterministic)
+            )
 
     elif args.policy == "sb3":
         if not args.checkpoint:
             raise SystemExit("--checkpoint is required for --policy sb3")
         from stable_baselines3 import PPO
 
-        env = _build_env(args, env_cfg)
+        env = _build_env(args, env_cfg, args.env_kwargs)
         model = PPO.load(args.checkpoint, device="cpu")
-        policy_fn = lambda obs: int(  # noqa: E731
-            model.predict(obs, deterministic=args.deterministic)[0]
-        )
+
+        # SB3 stores observation statistics in VecNormalize, NOT in the model
+        # zip. Evaluating without them feeds the policy raw observations it
+        # never trained on -- the same trap as our obs_rms, and it makes the
+        # oracle look broken. train_sb3.py writes vecnormalize.pkl beside the
+        # model whenever normalisation was on.
+        vecnorm = Path(args.checkpoint).with_name("vecnormalize.pkl")
+        if vecnorm.exists():
+            import pickle
+
+            with open(vecnorm, "rb") as fh:
+                saved = pickle.load(fh)
+            if getattr(saved, "norm_obs", False):
+                normalize = _ObsNormalizer(
+                    {"mean": saved.obs_rms.mean, "var": saved.obs_rms.var},
+                    epsilon=saved.epsilon,
+                )
+        if isinstance(env.action_space, gym.spaces.Box):
+            policy_fn = lambda obs: model.predict(  # noqa: E731
+                obs, deterministic=args.deterministic
+            )[0]
+        else:
+            policy_fn = lambda obs: int(  # noqa: E731
+                model.predict(obs, deterministic=args.deterministic)[0]
+            )
 
     else:  # random
-        env = _build_env(args, env_cfg)
+        env = _build_env(args, env_cfg, args.env_kwargs)
         env.action_space.seed(args.seed)
         policy_fn = lambda obs: env.action_space.sample()  # noqa: E731
 
@@ -98,16 +185,22 @@ def evaluate(args: EvalArgs) -> dict:
         # Shortest-path return is computable in closed form from the initial
         # Manhattan distance -- that is the ceiling this policy is measured against.
         d0 = info.get("manhattan")
-        total, cost, steps, done = 0.0, 0.0, 0, False
+        total, cost, steps, done, success = 0.0, 0.0, 0, False, False
         while not done:
-            obs, reward, terminated, truncated, info = env.step(policy_fn(obs))
+            obs, reward, terminated, truncated, info = env.step(
+                policy_fn(normalize(obs) if normalize else obs)
+            )
             total += float(reward)
             cost += float(info.get("cost", 0.0))
             steps += 1
+            # GridNav reports is_success; PointMaze reports success. Either may
+            # be true on an intermediate step and false at the end (PointMaze
+            # under continuing_task keeps going after a goal), so latch it.
+            success |= bool(info.get("is_success", info.get("success", False)))
             done = terminated or truncated
         returns.append(total)
         lengths.append(steps)
-        successes.append(bool(info.get("is_success", False)))
+        successes.append(success)
         costs.append(cost)
         if d0 is not None:
             cfg = env.unwrapped.cfg

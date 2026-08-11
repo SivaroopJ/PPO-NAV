@@ -328,3 +328,54 @@ def test_episode_cost_resets_between_episodes():
         env.step(3)
         _, _, _, _, info = env.step(3)
         assert info["episode_cost"] == pytest.approx(1.0)
+
+
+# ------------------------------------------------------- CLI kwarg coercion
+
+
+def test_cli_env_kwargs_are_coerced_to_real_scalars():
+    """tyro types an untyped dict's values as str, so "False" arrives truthy.
+
+    Passed to gym.make, PointMaze's `if not self.continuing_task` then takes
+    the wrong branch silently. The tell was a random baseline reporting 25%
+    success alongside a mean episode length of exactly 300.0 -- an episode that
+    reaches the goal must end before the limit, so both cannot be true.
+    """
+    from ppo.config import coerce_env_kwargs
+
+    got = coerce_env_kwargs(
+        {"continuing_task": "False", "reset_target": "true", "n": "5",
+         "scale": "1.5", "maze": "UMaze", "opt": "none"}
+    )
+    assert got["continuing_task"] is False
+    assert got["reset_target"] is True
+    assert got["n"] == 5 and isinstance(got["n"], int)
+    assert got["scale"] == pytest.approx(1.5)
+    assert got["maze"] == "UMaze", "genuine strings must survive"
+    assert got["opt"] is None
+
+
+def test_yaml_bools_pass_through_unchanged():
+    from ppo.config import coerce_env_kwargs
+
+    assert coerce_env_kwargs({"continuing_task": False}) == {"continuing_task": False}
+
+
+def test_success_is_read_under_either_key(tmp_path):
+    """GridNav says "is_success", gymnasium-robotics says "success".
+
+    Reading only the first produced a flat-zero success curve on PointMaze --
+    indistinguishable from a policy that never reaches the goal.
+    """
+    for key in ("is_success", "success"):
+        logger = Logger(_args(), tmp_path / key)
+        logger.log_step_infos(
+            {
+                "_episode": np.array([True]),
+                "episode": {"r": np.array([1.0], np.float32), "l": np.array([9], np.int32)},
+                "final_info": {key: np.array([True]), f"_{key}": np.array([True])},
+            },
+            global_step=8,
+        )
+        logger.close()
+        assert [r["is_success"] for r in _rows(tmp_path / key)] == ["1"], f"{key} not read"

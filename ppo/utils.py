@@ -53,6 +53,26 @@ def setup_runtime(args: Args) -> torch.device:
     return device
 
 
+def register_optional_envs(env_id: str) -> None:
+    """Register env families that live in optional dependencies.
+
+    `import envs` registers GridNav as an import side effect, but ppo/train.py
+    deliberately never imports `envs` (see envs/adapters.py) -- so a PointMaze id
+    reaches gym.make with nothing registered and dies with a bare
+    "Environment `PointMaze_UMazeDense` doesn't exist", which reads like a typo
+    rather than a missing import.
+    """
+    if env_id.startswith(("PointMaze", "AntMaze", "Fetch", "AdroitHand")):
+        try:
+            import gymnasium_robotics
+        except ImportError as exc:  # pragma: no cover - depends on the extra
+            raise SystemExit(
+                f"{env_id} needs gymnasium-robotics: "
+                'uv pip install --python .venv/bin/python -e ".[robotics]"'
+            ) from exc
+        gym.register_envs(gymnasium_robotics)
+
+
 def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None):
     """Thunk factory. cleanrl ppo.py:81-91, plus the observation adapter.
 
@@ -64,7 +84,9 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
         from envs.adapters import adapt_observations
         from envs.wrappers import EpisodeCostWrapper
 
-        kwargs = {}
+        register_optional_envs(args.env_id)
+
+        kwargs = dict(args.env_kwargs)
         if args.env_id.startswith("GridNav"):
             kwargs = asdict(args.env)
         if args.capture_video and idx == 0:
@@ -78,9 +100,47 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
         # touched at most once) and silently under-counts otherwise.
         # Free on envs that emit no cost -- episode_cost is simply 0.0.
         env = EpisodeCostWrapper(env)
-        return adapt_observations(env)
+        env = adapt_observations(env)
+
+        # Detail #14/#15 of the 37. Order matters: normalise AFTER flattening,
+        # and clip after normalising. Off by default -- see Args.normalize_obs
+        # for why GridNav must never turn this on.
+        if args.normalize_obs:
+            env = gym.wrappers.NormalizeObservation(env)
+            env = gym.wrappers.TransformObservation(
+                env,
+                lambda o: np.clip(o, -10.0, 10.0).astype(np.float32),
+                env.observation_space,
+            )
+        if args.normalize_reward:
+            env = gym.wrappers.NormalizeReward(env, gamma=args.gamma)
+            env = gym.wrappers.TransformReward(env, lambda r: float(np.clip(r, -10.0, 10.0)))
+        return env
 
     return thunk
+
+
+def obs_rms_state(envs: gym.vector.VectorEnv) -> list[dict] | None:
+    """Running observation statistics, one dict per sub-env, or None.
+
+    These are LEARNED STATE, not hyperparameters. A policy trained on normalised
+    observations computes a different function if evaluated without the same
+    mean/var, so a checkpoint that omits them scores worse than the training
+    curve claims -- reproducibly, and with no error message. Hence
+    save_checkpoint stores them.
+    """
+    out = []
+    for sub in envs.unwrapped.envs:
+        env = sub
+        while isinstance(env, gym.Wrapper):
+            if isinstance(env, gym.wrappers.NormalizeObservation):
+                out.append(
+                    {"mean": env.obs_rms.mean.copy(), "var": env.obs_rms.var.copy(),
+                     "count": float(env.obs_rms.count)}
+                )
+                break
+            env = env.env
+    return out or None
 
 
 def make_vector_env(args: Args, run_name: str) -> gym.vector.VectorEnv:
@@ -97,9 +157,13 @@ def make_vector_env(args: Args, run_name: str) -> gym.vector.VectorEnv:
     # Do NOT also wrap each sub-env with RecordEpisodeStatistics: you would get
     # "episode" in two places and risk double-counting.
     envs = gym.wrappers.vector.RecordEpisodeStatistics(envs)
-    assert isinstance(
-        envs.single_action_space, gym.spaces.Discrete
-    ), "only discrete action spaces are supported; see envs/adapters.py for the continuous note"
+    space = envs.single_action_space
+    # Discrete -> Categorical policy; 1-D Box -> Gaussian policy. Anything else
+    # (MultiDiscrete, Tuple, multi-dimensional Box) has no head implemented in
+    # ppo/core.py and must fail loudly rather than produce garbage.
+    assert isinstance(space, gym.spaces.Discrete) or (
+        isinstance(space, gym.spaces.Box) and len(space.shape) == 1
+    ), f"unsupported action space {space}; ppo/core.py implements Discrete and 1-D Box only"
     return envs
 
 
@@ -181,7 +245,14 @@ class Logger:
         lengths = infos["episode"]["l"][mask]
 
         final = infos.get("final_info", {}) or {}
+        # GridNav emits "is_success"; PointMaze (gymnasium-robotics) emits
+        # "success". Reading only the first gave a flat-zero success curve on
+        # PointMaze -- the project's third missing-series incident, and once
+        # again it looked exactly like "the agent never succeeds" rather than
+        # like a bug.
         succ = final.get("is_success")
+        if succ is None:
+            succ = final.get("success")
         # Prefer the accumulated episode cost when EpisodeCostWrapper is in play;
         # fall back to the final step's cost, which is equivalent only while
         # hazard_terminates=True (an episode can then touch lava at most once).
@@ -275,8 +346,14 @@ class Logger:
         self._up_f.close()
 
 
-def save_checkpoint(path: Path, agent, args: Args, global_step: int) -> None:
+def save_checkpoint(path: Path, agent, args: Args, global_step: int, obs_rms=None) -> None:
     torch.save(
-        {"state_dict": agent.state_dict(), "args": asdict(args), "global_step": global_step},
+        {
+            "state_dict": agent.state_dict(),
+            "args": asdict(args),
+            "global_step": global_step,
+            # None unless normalize_obs was on. See obs_rms_state.
+            "obs_rms": obs_rms,
+        },
         path,
     )
