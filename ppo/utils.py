@@ -62,6 +62,7 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
 
     def thunk():
         from envs.adapters import adapt_observations
+        from envs.wrappers import EpisodeCostWrapper
 
         kwargs = {}
         if args.env_id.startswith("GridNav"):
@@ -71,6 +72,12 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
             env = gym.wrappers.RecordVideo(env, f"videos/{run_name}")
         else:
             env = gym.make(args.env_id, render_mode=render_mode, **kwargs)
+        # Accumulate info["cost"] into info["episode_cost"] at episode end.
+        # Without this, Logger falls back to the FINAL STEP's cost, which equals
+        # the episode total only while hazard_terminates=True (lava can then be
+        # touched at most once) and silently under-counts otherwise.
+        # Free on envs that emit no cost -- episode_cost is simply 0.0.
+        env = EpisodeCostWrapper(env)
         return adapt_observations(env)
 
     return thunk
@@ -117,6 +124,7 @@ class Logger:
         save_config(args, self.dir / "config.yaml")
         self.start = time.time()
         self.n_episodes = 0
+        self.n_phantom = 0  # zero-length records dropped; see log_step_infos
 
         self._ep_f = open(self.dir / "episodes.csv", "w", newline="")
         self._ep = csv.writer(self._ep_f)
@@ -160,6 +168,20 @@ class Logger:
         succ = succ[mask] if succ is not None else np.zeros(idx.size, dtype=bool)
         cost = cost[mask] if cost is not None else np.zeros(idx.size, dtype=np.float32)
 
+        # PHANTOM FILTER. Under AutoresetMode.SAME_STEP, gymnasium's vector
+        # RecordEpisodeStatistics emits a SECOND, zeroed record (length 0,
+        # return 0.0) when an episode ends on the very step after an autoreset.
+        # An episode of length zero did not happen. These records live only in
+        # the logging path -- they are never in the rollout buffer, so PPO never
+        # trained on them -- but averaged into a curve they depressed GridNav-v0
+        # by ~13% (0.8375 logged vs 0.9729 real). See RESULTS_EXPLAINED.md V.3.
+        real = np.asarray(lengths) > 0
+        self.n_phantom += int((~real).sum())
+        if not real.any():
+            return
+        idx, returns, lengths = idx[real], returns[real], lengths[real]
+        succ, cost = np.asarray(succ)[real], np.asarray(cost)[real]
+
         for i, r, ln, s, c in zip(idx, returns, lengths, succ, cost):
             self.n_episodes += 1
             self.writer.add_scalar("charts/episodic_return", float(r), global_step)
@@ -189,6 +211,13 @@ class Logger:
         self._up_f.flush()
 
     def close(self) -> None:
+        if self.n_phantom:
+            total = self.n_episodes + self.n_phantom
+            print(
+                f"logger: dropped {self.n_phantom} phantom zero-length episode records "
+                f"({100.0 * self.n_phantom / max(1, total):.1f}% of emitted records); "
+                f"{self.n_episodes} real episodes logged"
+            )
         self.writer.close()
         self._ep_f.close()
         self._up_f.close()

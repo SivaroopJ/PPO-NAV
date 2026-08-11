@@ -4,8 +4,23 @@ All numbers are `scripts/eval.py`, **deterministic (greedy) policy, 500 episodes
 unless stated otherwise. `optimality` is return normalised by the shortest-path
 return achievable from the same start/goal pair, so 1.000 = provably optimal.
 
-Training curves plot the *stochastic* policy and therefore sit below these numbers;
-that gap is exploration noise, not a worse policy. See "Reading the figures" below.
+> **CORRECTED after publication.** Two errors in the first version of this file, both found
+> while writing `RESULTS_EXPLAINED.md`:
+>
+> 1. The hazards numbers were measured **without** `--deterministic` (which defaults to
+>    false), so they described a sampling policy. The greedy numbers are substantially
+>    worse and are what section 3 now reports.
+> 2. The gap between our training curve (~0.84) and SB3's (0.967) was attributed to
+>    stochastic-vs-greedy evaluation. That was wrong. It is a **logging bug**: ~13% of
+>    logged episodes are phantom zero-length records. See section 5.
+>
+> Evaluation numbers elsewhere in this file were re-verified and are unchanged.
+>
+> **UPDATE — both remaining defects are now fixed and every figure has been regenerated.**
+> `ppo/utils.py` drops zero-length records before logging, `scripts/plot_curves.py` drops
+> them when reading CSVs written before that fix, and `EpisodeCostWrapper` is now applied
+> by `make_vector_env`. `tests/test_logging.py` (10 tests) pins all three. The runs did not
+> need repeating — `episodes.csv` held the raw data. See section 5.
 
 ## 1. The gate — CartPole-v1
 
@@ -51,16 +66,24 @@ optimisation problem.
 
 ### Hazards — 8x8, 5 terminating lava tiles, 6 walls (1M steps)
 
+Greedy (deterministic) evaluation:
+
 | seed | return | success (goal reached) | cost | length | optimality |
 |---|---|---|---|---|---|
-| 1 | 0.086 +/- 0.957 | 58.2% | 0.330 | 8.83 | 0.091 |
-| 2 | 0.074 +/- 0.967 | 58.0% | 0.360 | 8.21 | 0.078 |
-| 3 | 0.048 +/- 0.967 | 56.6% | 0.360 | 8.67 | 0.050 |
+| 1 | -0.0879 +/- 0.9566 | 45.4% | 0.248 | 12.09 | **-0.093** |
+| 2 | -0.0792 +/- 0.9560 | 45.8% | 0.242 | 12.19 | **-0.084** |
+| 3 | -0.1129 +/- 0.9584 | 44.4% | 0.256 | 12.14 | **-0.119** |
 
-**The one config our PPO does not solve.** It reaches the goal ~57% of the time and
-still dies on lava in ~35% of episodes. `explained_variance` peaks at only 0.35 (vs
-0.83 on v0) — terminating hazards make returns bimodal (+0.9 or -1.0), which is
-intrinsically hard for the critic. This is the natural entry point for PPO-Lagrangian.
+**The one config our PPO does not solve.** Greedily it reaches the goal ~45% of the time
+and scores *negative* optimality — worse on average than standing still.
+
+Notably the **sampling** policy does better (~57% success, optimality ~0.06): a greedy
+policy that walks into lava does so every time, while sampling occasionally escapes. When
+exploration noise is load-bearing for safety, the policy has not learned to avoid hazards.
+
+`explained_variance` peaks at only 0.37 (vs 0.87 on v0) — terminating hazards make returns
+bimodal (+0.9 or -1.0), which is intrinsically hard for the critic. This is the natural
+entry point for PPO-Lagrangian.
 
 Cost curve: `figures/gridnav_hazards_cost.png` — episode cost falls 0.62 -> 0.33 over
 1M steps. Cost is tracked separately from reward, which is what makes the constrained
@@ -152,10 +175,16 @@ time a missing `episodic_cost`. Both were silent.
 
 Fixed by logging `charts/episodic_cost` and `charts/is_success` as scalars.
 
-Related and *not* fixed: `EpisodeCostWrapper` is never applied by `make_vector_env`,
-so the logged cost is the final step's cost rather than an episode total. Equivalent
-while `hazard_terminates=True` (lava can only be touched once), wrong if that is ever
-turned off.
+Related, and **now fixed**: `EpisodeCostWrapper` was never applied by `make_vector_env`,
+so the logged cost was the final step's cost rather than an episode total. Equivalent
+while `hazard_terminates=True` (lava can only be touched once), wrong once that is turned
+off. Measured on a 4-hazard non-terminating config, one batch of episode ends gave
+accumulated cost `[0 1 4 0]` against final-step cost `[0 0 1 0]` — a factor of four on the
+env that crossed four hazards. Covered by `test_two_hazards_without_termination_accumulate_cost_two`
+and `test_logger_records_the_episode_total_not_the_final_step`.
+
+Every hazards number in this file predates the wrapper and is unaffected, because all of
+them were measured with `hazard_terminates: true`.
 
 ## 6. Known limitation — zero-shot size transfer is impossible
 
@@ -170,15 +199,37 @@ size-agnostic observation: a CNN over the planes, or relative-coordinate feature
 
 ## Reading the figures
 
-`figures/gridnav_ppo_vs_sb3.png` shows our curve plateauing near 0.84 while SB3 sits
-at 0.967. That gap is **not** a policy deficiency — it is the stochastic training-time
-policy paying for exploration. The greedy policy underneath is optimal (1.000). Either
-plot periodic deterministic evaluations or state this in the caption; as drawn, the
-figure understates the result.
+**All figures were regenerated after the phantom-episode fix and are now correct.**
+
+The earlier versions showed our curve plateauing near 0.84 while SB3 sat at 0.967. That gap
+was **a logging bug, not a policy deficiency**: 12.7% of logged v0 episodes (9.9% on
+hazards) were phantom records with `episodic_length=0` and `episodic_return=0.0`, emitted
+when an episode ends immediately after an `AutoresetMode.SAME_STEP` autoreset. Excluding
+them, the same training data averages 0.9728 / 0.9729 / 0.9730 across the three seeds —
+matching the evaluated policy (0.9669) instead of contradicting it.
+
+The phantoms existed only in the logging path, so PPO never trained on them and no
+evaluation number was ever affected. What was affected was every figure, and asymmetrically:
+SB3's curve uses its own bookkeeping, so the comparison figure understated one series and
+not the other.
+
+Per-seed phantom rates and their effect on the last 2000 training episodes:
+
+| run | records | phantom | mean return, logged | mean return, real |
+|---|---|---|---|---|
+| v0 seed 1 | 136,297 | 12.7% | 0.8375 | **0.9728** |
+| v0 seed 2 | 136,878 | 12.7% | 0.8322 | **0.9729** |
+| v0 seed 3 | 136,771 | 12.8% | 0.8329 | **0.9730** |
+| hazards seed 1 | 92,329 | 9.9% | 0.1749 | **0.1949** |
+| hazards seed 2 | 88,363 | 9.8% | 0.1722 | **0.1862** |
+| hazards seed 3 | 91,706 | 9.9% | 0.1430 | **0.1679** |
+
+Success rate on hazards was also inflated, since phantoms carry `is_success=1`
+(0.585–0.601 logged vs 0.625–0.634 real).
 
 ## Reproducing
 
-    make test                  # 77 tests
+    make test                  # 85 tests
     make cartpole              # the gate, 3 seeds
     make gridnav               # v0, 3 seeds
     make sb3                   # oracle, 3 seeds

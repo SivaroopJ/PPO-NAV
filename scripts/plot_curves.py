@@ -65,13 +65,23 @@ def _read_ours(run: Path, column: str) -> tuple[np.ndarray, np.ndarray] | None:
     path = run / "episodes.csv"
     if not path.exists():
         return None
-    steps, values = [], []
+    steps, values, dropped = [], [], 0
     with open(path) as fh:
         for row in csv.DictReader(fh):
             if column not in row:
                 return None
+            # Phantom filter, for CSVs written before the fix in ppo/utils.py.
+            # A record with episodic_length == 0 is not an episode; averaging
+            # ~13% of them into a curve cost GridNav-v0 0.13 return. See
+            # RESULTS_EXPLAINED.md V.3. Runs logged after the fix have none, so
+            # this is a no-op on new data and a repair on old data.
+            if float(row.get("episodic_length", 1)) == 0:
+                dropped += 1
+                continue
             steps.append(float(row["global_step"]))
             values.append(float(row[column]))
+    if dropped:
+        print(f"  {run.name}: dropped {dropped} phantom zero-length episodes")
     return (np.array(steps), np.array(values)) if steps else None
 
 
