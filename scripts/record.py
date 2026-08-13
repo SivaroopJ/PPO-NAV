@@ -124,7 +124,41 @@ def checkpoint_env_settings(args: RecordArgs) -> RecordArgs:
     args.env_id = saved.get("env_id", args.env_id)
     if not args.env_kwargs:
         args.env_kwargs = saved.get("env_kwargs", {}) or {}
+    # The GridNav env block has to be restored too, or the observation is built
+    # from RecordArgs' defaults: a size-8 constrained policy would be handed a
+    # 5x5 two-plane observation and the state_dict load fails with a shape
+    # mismatch. `eval.py` has always restored this; `record.py` did not, which
+    # only surfaced once a config changed the PLANE COUNT rather than just the
+    # size. Anything the user typed on the CLI still wins.
+    if args.env_id.startswith("GridNav"):
+        typed = _explicit_env_overrides()
+        stored = dict(saved.get("env", {}) or {})
+        for key, value in (stored | typed).items():
+            if hasattr(args.env, key):
+                setattr(args.env, key, value)
+        args.env.__post_init__()  # re-coerce the nested constraint dict
     return args
+
+
+def _explicit_env_overrides() -> dict:
+    """Only env fields typed on the CLI override the checkpoint's stored config.
+
+    Same rule as scripts/eval.py:247 -- see there for why.
+    """
+    typed: dict = {}
+    for i, tok in enumerate(sys.argv):
+        if tok.startswith("--env."):
+            key = tok[len("--env.") :].replace("-", "_").split("=")[0]
+            raw = tok.split("=", 1)[1] if "=" in tok else sys.argv[i + 1]
+            for cast in (int, float):
+                try:
+                    typed[key] = cast(raw)
+                    break
+                except ValueError:
+                    continue
+            else:
+                typed[key] = raw
+    return typed
 
 
 def make_env(args: RecordArgs, render_mode: str) -> gym.Env:
