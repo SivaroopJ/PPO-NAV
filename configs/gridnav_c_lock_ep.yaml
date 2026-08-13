@@ -1,0 +1,32 @@
+# Constraint type (b): stepping on the trigger closes two regions for the REST
+# OF THE EPISODE. The hardest temporal horizon -- one mistake is permanent.
+#
+# Part of the week-2 constraint sweep (PLAN_Week2.md §4). Every config here is
+# size 8 with max_steps 48 -- the raised limit is deliberate, because
+# backtracking costs the agent time, and the CONTROL uses 48 too or the
+# comparison is confounded. Hyperparameters are gridnav_8x8.yaml's.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_c_*.yaml' --seeds 1 2 3
+exp_name: ppo_c_lock_ep
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: trigger_lockout
+    region_size: 2
+    n_regions: 3
+    n_triggers: 4
+    lockout_horizon: 0
+    penalty: -1.0

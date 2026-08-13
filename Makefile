@@ -93,6 +93,36 @@ sheet-pointmaze: ## contact sheet of the trained PointMaze policy
 baseline: ## random-policy reference number
 	$(PY) scripts/eval.py --policy random --env-id GridNav-v0 --episodes 2000 --seed 0 --out-json runs/random_baseline.json
 
+# --- week 2: soft constraints (PLAN_Week2.md section 4) ----------------------
+# The GPU is not an option here (sm_37 K80s against an sm_75+ torch build, and
+# the tensor math is ~9% of wall clock anyway), so throughput comes from running
+# JOBS training processes side by side at the same 2-thread pin.
+
+JOBS ?= 7
+
+sweep-constraints: ## all 19 constraint configs x 3 seeds, 7-wide (~2h)
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_c_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+sweep-constraints-sb3: ## SB3 oracle on three representative constraint configs
+	$(PY) scripts/sweep.py --trainer sb3 --jobs $(JOBS) --seeds $(SEEDS) \
+	    --configs configs/gridnav_c_static.yaml configs/gridnav_c_lock_ep.yaml configs/gridnav_c_moving_k2.yaml
+
+baseline-constraints: ## random baseline for EVERY constraint config (each needs its own)
+	@for c in configs/gridnav_c_*.yaml; do \
+	    n=$$(basename $$c .yaml); \
+	    echo "== $$n"; \
+	    $(PY) scripts/eval.py --policy random --config-env $$c --episodes 2000 --seed 0 \
+	        --out-json runs/random_$$n.json --quiet || exit 1; \
+	done
+
+eval-constraints: ## greedy AND sampling eval of every constraint run
+	$(PY) scripts/eval_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' --episodes 500 --seed 0
+
+summarize-constraints: ## the cross-config table -> RESULTS_CONSTRAINTS.md
+	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' --group \
+	    --title 'Week 2, task 1: soft constraints on GridNav 8x8' \
+	    --out RESULTS_CONSTRAINTS_table.md --csv runs/constraints_summary.csv
+
 plot: ## the deliverable figure (your PPO vs SB3 vs random)
 	$(PY) scripts/plot_curves.py \
 	    --runs 'runs/GridNav-v0__ppo__*' 'runs/sb3__GridNav-v0__*' \

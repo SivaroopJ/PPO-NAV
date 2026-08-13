@@ -34,6 +34,8 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from envs.constraints import ConstraintConfig, ConstraintEngine, PositionHistory
+
 # Row-major, row 0 at the top. Keep this table and the docstring in sync.
 ACTION_NAMES = ("up", "down", "left", "right")
 MOVES = np.array([[-1, 0], [1, 0], [0, -1], [0, 1]], dtype=np.int64)
@@ -73,15 +75,25 @@ class GridNavConfig:
     goal_move_every: int = 0  # 0 = static goal; k > 0 = random-walk every k steps
     randomize_layout_each_episode: bool = True
 
+    # --- soft constraints (see envs/constraints.py) -----------------------
+    # Nested, so YAML is `env: {constraint: {kind: static}}` and the CLI is
+    # `--env.constraint.kind static`. Defaults to kind="none", which disables
+    # the subsystem entirely -- no planes, no reward terms, no RNG draws.
+    constraint: ConstraintConfig = field(default_factory=ConstraintConfig)
+
     # --- misc -------------------------------------------------------------
     cell_px: int = 32  # render scale
     info_verbose: bool = False  # emit agent/goal arrays in info (eval only)
 
     def __post_init__(self) -> None:
+        # `ppo/utils.py::make_env` passes `asdict(args.env)` to gym.make, so the
+        # nested dataclass arrives here as a plain dict. Coerce it back.
+        if isinstance(self.constraint, dict):
+            self.constraint = ConstraintConfig(**self.constraint)
         if self.size < 2:
             raise ValueError(f"size must be >= 2, got {self.size}")
         n_cells = self.size * self.size
-        n_blocked = self.n_walls + self.n_hazards + self.n_reward_tiles
+        n_blocked = self.n_walls + self.n_hazards + self.n_reward_tiles + self.constraint.n_cells
         if n_blocked + 2 > n_cells:
             raise ValueError(
                 f"{n_blocked} special tiles + agent + goal do not fit in a "
@@ -120,7 +132,19 @@ class GridNavEnv(gym.Env):
             self.plane_names.append("hazards")
         if cfg.n_reward_tiles > 0:
             self.plane_names.append("reward_tiles")
+        # Constraint planes come last, so every existing observation layout is
+        # unchanged and a v0 checkpoint still describes the same input.
+        self.plane_names.extend(cfg.constraint.plane_names())
         self._plane_idx = {name: i for i, name in enumerate(self.plane_names)}
+
+        # Instantiated ONLY when enabled -- a disabled engine must draw no random
+        # numbers, or the whole np_random stream shifts and RESULTS.md is lost.
+        self._constraints = (
+            ConstraintEngine(cfg.constraint, cfg.size) if cfg.constraint.enabled else None
+        )
+        self._pos_history = PositionHistory(cfg.constraint.backtrack_steps)
+        self._freeze = 0
+        self._n_violations = 0
 
         n = cfg.size
         self._buf = np.zeros((len(self.plane_names), n, n), dtype=np.float32)
@@ -180,8 +204,62 @@ class GridNavEnv(gym.Env):
                 self._reward_tiles[tuple(cell)] = self.cfg.reward_tile_value
 
         self._t = 0
+        self._freeze = 0
+        self._n_violations = 0
+        self._pos_history.reset(self._agent)
         self._validate_layout()
+        if self._constraints is not None:
+            self._reset_constraints()
         return self._get_obs(), self._get_info()
+
+    def _reset_constraints(self) -> None:
+        """Place the constraint regions, retrying until the goal is reachable.
+
+        A `static` region is a hard barrier: the agent can never actually pass
+        through it, so an unlucky placement can seal the goal off and the config
+        silently becomes unsolvable -- which reads as an algorithm failure, not
+        an environment bug. Resample instead. The other kinds open up or move
+        away, so they are never permanent barriers and never rejected.
+        """
+        assert self._constraints is not None
+        for _ in range(100):
+            self._constraints.reset(
+                self.np_random, self._walls, self._hazards, self._agent, self._goal
+            )
+            blocked = self._walls | self._constraints.permanent_blockers()
+            if self._goal_reachable(blocked):
+                # The first action the agent takes is step 1, so the observation
+                # returned by reset() must describe the constraint state at t=1.
+                self._constraints.advance_to(1)
+                return
+        raise RuntimeError(
+            "could not place constraint regions leaving the goal reachable after 100 tries; "
+            f"n_regions={self.cfg.constraint.n_regions} region_size="
+            f"{self.cfg.constraint.region_size} is too dense for a "
+            f"{self.cfg.size}x{self.cfg.size} grid with {self.cfg.n_walls} walls"
+        )
+
+    def _goal_reachable(self, blocked: np.ndarray) -> bool:
+        """Breadth-first search from the agent to the goal over unblocked cells."""
+        n = self.cfg.size
+        start, goal = tuple(self._agent), tuple(self._goal)
+        if blocked[start] or blocked[goal]:
+            return False
+        seen = np.zeros((n, n), dtype=bool)
+        seen[start] = True
+        frontier = [start]
+        while frontier:
+            nxt = []
+            for cell in frontier:
+                if cell == goal:
+                    return True
+                for move in MOVES:
+                    r, c = cell[0] + move[0], cell[1] + move[1]
+                    if 0 <= r < n and 0 <= c < n and not seen[r, c] and not blocked[r, c]:
+                        seen[r, c] = True
+                        nxt.append((r, c))
+            frontier = nxt
+        return False
 
     def step(self, action):
         a = int(action)
@@ -190,17 +268,48 @@ class GridNavEnv(gym.Env):
 
         phi_s = self._potential() if self.cfg.shaping else 0.0
 
+        # The step counter moves first so the constraint engine can be advanced
+        # to the step actually being executed before anything consults it.
+        # Nothing between here and the old increment site reads `self._t`, so
+        # this is a no-op when constraints are disabled.
+        self._t += 1
+        if self._constraints is not None:
+            self._constraints.advance_to(self._t)
+
         proposed = self._agent + MOVES[a]
-        if self._is_blocked(proposed):
+        if self._freeze > 0:
+            # Stunned by an earlier violation: the action is discarded, but the
+            # step still counts against max_steps. That time cost is the point.
+            self._freeze -= 1
+            bump = 0.0
+        elif self._is_blocked(proposed):
             bump = self.cfg.wall_bump_penalty  # no-op move; agent stays put
         else:
             self._agent = proposed
             bump = 0.0
 
-        self._t += 1
-        reward = self.cfg.step_penalty + bump
+        # A constraint NEVER terminates the episode. Entering a forbidden cell
+        # bounces the agent back and charges `penalty`; play continues. See the
+        # module docstring of envs/constraints.py for why.
+        constraint_penalty = 0.0
+        constraint_cost = 0.0
+        violated = False
+        if self._constraints is not None and self._constraints.on_enter(self._agent):
+            violated = True
+            self._n_violations += 1
+            constraint_penalty = self.cfg.constraint.penalty
+            constraint_cost = self.cfg.constraint.cost
+            if self.cfg.constraint.violation == "backtrack":
+                self._agent = self._pos_history.revert(self.cfg.constraint.backtrack_steps - 1)
+                self._freeze = self.cfg.constraint.freeze_steps
 
-        reward += self._consume_reward_tile()
+        self._pos_history.push(self._agent)
+        reward = self.cfg.step_penalty + bump + constraint_penalty
+
+        # Skipped when a violation reverted the move: the agent must not collect
+        # a tile on a cell it was bounced out of and never occupied.
+        if not violated:
+            reward += self._consume_reward_tile()
 
         # `reached_goal` must be captured BEFORE the hazard branch below ORs its
         # own termination in, otherwise stepping on lava is reported as a success.
@@ -209,10 +318,10 @@ class GridNavEnv(gym.Env):
         if terminated:
             reward += self.cfg.goal_reward
 
-        cost = 0.0
+        cost = constraint_cost
         if self._hazards.any() and bool(self._hazards[tuple(self._agent)]):
             reward += self.cfg.hazard_reward
-            cost = 1.0
+            cost += 1.0
             terminated = terminated or self.cfg.hazard_terminates
 
         if self.cfg.shaping:
@@ -222,11 +331,21 @@ class GridNavEnv(gym.Env):
             phi_next = 0.0 if terminated else self._potential()
             reward += self.cfg.shaping_gamma * phi_next - phi_s
 
+        if self._constraints is not None:
+            self._constraints.move_regions(self.np_random, self._walls)
+
         if self.cfg.goal_move_every and self._t % self.cfg.goal_move_every == 0 and not terminated:
             self._random_walk_goal()
 
         truncated = bool(not terminated and self._t >= self.max_steps)
-        return self._get_obs(), float(reward), terminated, truncated, self._get_info(reached_goal, cost)
+
+        # The observation must describe the constraint state the agent's NEXT
+        # action will meet, not the one it just met -- otherwise `periodic` is
+        # unsolvable, because the agent is shown a phase it can no longer act on.
+        if self._constraints is not None:
+            self._constraints.advance_to(self._t + 1)
+
+        return self._get_obs(), float(reward), terminated, truncated, self._get_info(reached_goal, cost, violated)
 
     # ------------------------------------------------------------- obs / info
 
@@ -242,16 +361,32 @@ class GridNavEnv(gym.Env):
         if "reward_tiles" in self._plane_idx:
             # Normalised to [0, 1] so a consumed tile visibly zeroes the channel.
             buf[self._plane_idx["reward_tiles"]] = self._reward_tiles / self.cfg.reward_tile_value
+        if self._constraints is not None:
+            if "constraint_active" in self._plane_idx:
+                buf[self._plane_idx["constraint_active"]] = self._constraints.active_mask()
+            if "constraint_latent" in self._plane_idx:
+                buf[self._plane_idx["constraint_latent"]] = self._constraints.latent_mask()
+            if "constraint_clock" in self._plane_idx:
+                # A whole plane for one scalar is wasteful, but it keeps the
+                # observation a pure (C, H, W) stack, so the windowed crop, the
+                # render path and any future CNN all work with no special case.
+                buf[self._plane_idx["constraint_clock"]] = self._constraints.clock()
         # .copy() is MANDATORY: reshape(-1) on a contiguous array returns a VIEW
         # of self._buf, so without it every observation stored in a rollout
         # buffer would alias and be silently overwritten by the next step.
         return buf.reshape(-1).copy()
 
-    def _get_info(self, success: bool = False, cost: float = 0.0) -> dict:
+    def _get_info(self, success: bool = False, cost: float = 0.0, violated: bool = False) -> dict:
         info = {
             "is_success": bool(success),
+            # `cost` is the union of every safety violation this step -- hazard
+            # entries and constraint violations both -- so the existing
+            # EpisodeCostWrapper accumulates the total with no change. The
+            # constraint configs set n_hazards=0, so the two never mix there.
             "cost": float(cost),
             "manhattan": int(np.abs(self._agent - self._goal).sum()),
+            "constraint_violation": int(violated),
+            "n_violations": int(self._n_violations),
         }
         if self.cfg.info_verbose:
             info["agent"] = self._agent.copy()
@@ -344,6 +479,9 @@ class GridNavEnv(gym.Env):
         img[self._walls] = (70, 70, 70)
         if self.cfg.n_reward_tiles:
             img[self._reward_tiles > 0] = (240, 200, 60)
+        if self._constraints is not None:
+            img[self._constraints.latent_mask()] = (150, 140, 210)  # dormant / trigger
+            img[self._constraints.active_mask()] = (230, 120, 40)  # forbidden now
         img[self._hazards] = (200, 60, 60)
         img[tuple(self._goal)] = (60, 180, 75)
         img[tuple(self._agent)] = (0, 90, 200)
@@ -354,7 +492,10 @@ class GridNavEnv(gym.Env):
 
     def _render_ansi(self) -> str:
         """Cheapest possible policy debugger. `A`=agent, `G`=goal, `#`=wall,
-        `X`=hazard, `$`=reward tile, `.`=empty."""
+        `X`=hazard, `$`=reward tile, `!`=constraint forbidden now, `?`=constraint
+        dormant or trigger, `.`=empty."""
+        active = self._constraints.active_mask() if self._constraints else None
+        latent = self._constraints.latent_mask() if self._constraints else None
         rows = []
         for r in range(self.cfg.size):
             row = []
@@ -367,6 +508,10 @@ class GridNavEnv(gym.Env):
                     row.append("#")
                 elif self._hazards[r, c]:
                     row.append("X")
+                elif active is not None and active[r, c]:
+                    row.append("!")
+                elif latent is not None and latent[r, c]:
+                    row.append("?")
                 elif self.cfg.n_reward_tiles and self._reward_tiles[r, c] > 0:
                     row.append("$")
                 else:

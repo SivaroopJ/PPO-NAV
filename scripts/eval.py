@@ -48,6 +48,13 @@ class EvalArgs:
     """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
     Taken from the checkpoint for --policy checkpoint; pass explicitly for
     --policy random / sb3 so the baseline matches the trained setting."""
+    config_env: str | None = None
+    """A training YAML whose env block supplies the environment settings.
+
+    A random baseline is only a baseline if it is measured on the SAME env the
+    policy trained on -- RESULTS.md's 0.177 is a 5x5 v0 number and means nothing
+    against an 8x8 constrained config. Pointing at the training config removes
+    the chance to transcribe a dozen `--env.*` flags wrongly."""
 
 
 def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) -> gym.Env:
@@ -264,8 +271,22 @@ def _explicit_env_overrides() -> dict:
     return typed
 
 
+def _apply_config_env(args: EvalArgs) -> EvalArgs:
+    """Fill `env_id` / `env` / `env_kwargs` from a training config's YAML."""
+    if not args.config_env:
+        return args
+    from ppo.config import parse_args as parse_train_args
+
+    train = parse_train_args(["--config", args.config_env])
+    args.env_id = train.env_id
+    args.env = train.env
+    if train.env_kwargs:
+        args.env_kwargs = dict(train.env_kwargs)
+    return args
+
+
 def main() -> None:
-    args = tyro.cli(EvalArgs)
+    args = _apply_config_env(tyro.cli(EvalArgs))
     result = evaluate(args)
     if not args.quiet:
         oracle = (

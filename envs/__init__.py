@@ -14,15 +14,19 @@ from __future__ import annotations
 import gymnasium as gym
 
 from envs.adapters import adapt_observations, needs_flattening
+from envs.constraints import ConstraintConfig, ConstraintEngine, PositionHistory
 from envs.grid_nav import ACTION_NAMES, MOVES, GridNavConfig, GridNavEnv
 from envs.wrappers import EpisodeCostWrapper
 
 __all__ = [
     "ACTION_NAMES",
     "MOVES",
+    "ConstraintConfig",
+    "ConstraintEngine",
     "EpisodeCostWrapper",
     "GridNavConfig",
     "GridNavEnv",
+    "PositionHistory",
     "adapt_observations",
     "needs_flattening",
 ]
