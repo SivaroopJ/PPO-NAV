@@ -82,7 +82,7 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
 
     def thunk():
         from envs.adapters import adapt_observations
-        from envs.wrappers import EpisodeCostWrapper
+        from envs.wrappers import EpisodeCostWrapper, RewardModeWrapper
 
         register_optional_envs(args.env_id)
 
@@ -94,6 +94,12 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
             env = gym.wrappers.RecordVideo(env, f"videos/{run_name}")
         else:
             env = gym.make(args.env_id, render_mode=render_mode, **kwargs)
+        # Reward substitution goes FIRST, on the raw env, so it reads the
+        # untouched info["success"] and so everything downstream -- cost
+        # accounting, flattening, normalisation -- sees the reward the agent is
+        # actually trained on. A no-op when reward_mode == "native".
+        if args.reward_mode != "native":
+            env = RewardModeWrapper(env, args.reward_mode)
         # Accumulate info["cost"] into info["episode_cost"] at episode end.
         # Without this, Logger falls back to the FINAL STEP's cost, which equals
         # the episode total only while hazard_terminates=True (lava can then be

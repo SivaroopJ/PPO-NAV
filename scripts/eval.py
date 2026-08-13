@@ -28,6 +28,7 @@ import tyro
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
 from envs.grid_nav import GridNavConfig
+from envs.wrappers import RewardModeWrapper
 from ppo.config import coerce_env_kwargs
 
 
@@ -48,6 +49,10 @@ class EvalArgs:
     """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
     Taken from the checkpoint for --policy checkpoint; pass explicitly for
     --policy random / sb3 so the baseline matches the trained setting."""
+    reward_mode: str = "native"
+    """Reward substitution, mirroring Args.reward_mode. Read from the checkpoint
+    for --policy checkpoint; pass explicitly for --policy random / sb3 so the
+    baseline is measured on the same objective the policy optimised."""
 
 
 def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) -> gym.Env:
@@ -60,7 +65,13 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
         if args.env_id.startswith("GridNav")
         else coerce_env_kwargs(dict(env_kwargs or {}))
     )
-    return adapt_observations(gym.make(args.env_id, **kwargs))
+    env = gym.make(args.env_id, **kwargs)
+    # Same order as ppo/utils.py::make_env. Evaluating a step_cost policy on the
+    # env's native reward would report a number the agent was never trained on --
+    # the reported return has to be the objective that was optimised.
+    if args.reward_mode != "native":
+        env = RewardModeWrapper(env, args.reward_mode)
+    return adapt_observations(env)
 
 
 def _checkpoint_obs_rms(ckpt: dict) -> dict | None:
@@ -119,6 +130,8 @@ def evaluate(args: EvalArgs) -> dict:
             env_cfg = {**saved.get("env", {}), **_explicit_env_overrides()}
         env_kwargs = saved.get("env_kwargs", {}) or {}
         args.env_id = saved.get("env_id", args.env_id)
+        # Older checkpoints predate reward_mode and default to "native".
+        args.reward_mode = saved.get("reward_mode", "native")
         env = _build_env(args, env_cfg, env_kwargs)
 
         continuous = isinstance(env.action_space, gym.spaces.Box)

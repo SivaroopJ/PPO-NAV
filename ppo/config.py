@@ -115,6 +115,16 @@ class Args:
     normalize_reward: bool = False
     """NEW. Running-std reward scaling, plus a clip to +-10. Detail #15.
     Separate flag from normalize_obs because it is far less often needed."""
+    reward_mode: str = "native"
+    """NEW. Replace the env's reward with one derived from the goal-reached flag.
+
+    'native'     -- passthrough, the default; nothing changes.
+    'goal_bonus' -- 1.0 on the goal step, 0.0 elsewhere; return IS the success rate.
+    'step_cost'  -- 0.0 on the goal step, -1.0 elsewhere; return is minus the
+                    time to the goal.
+
+    Both non-native modes exist to remove PointMaze's loitering exploit
+    (RESULTS_POINTMAZE.md section 4). See envs/wrappers.py::RewardModeWrapper."""
 
     # --- filled in at runtime ------------------------------------------------
     batch_size: int = 0
@@ -143,6 +153,21 @@ class Args:
                 f"potential-based shaping is policy-invariant only when the shaping "
                 f"discount equals the agent's: env.shaping_gamma={self.env.shaping_gamma} "
                 f"!= gamma={self.gamma}. Fix one of them."
+            )
+
+        from envs.wrappers import REWARD_MODES
+
+        if self.reward_mode not in REWARD_MODES:
+            raise ValueError(
+                f"reward_mode must be one of {REWARD_MODES}, got {self.reward_mode!r}"
+            )
+        if self.reward_mode == "step_cost" and self.normalize_reward:
+            raise ValueError(
+                "reward_mode='step_cost' with normalize_reward=True: the reward is a "
+                "constant -1 everywhere except the goal step, so a running-std "
+                "normaliser divides by roughly zero. Reward normalisation already cost "
+                "this project Pendulum -920 against -213 (RESULTS_POINTMAZE.md section "
+                "2); do not repeat it. Set normalize_reward: false."
             )
         return self
 

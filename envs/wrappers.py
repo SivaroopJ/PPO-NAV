@@ -5,11 +5,73 @@ tracks reward only, but a constrained-RL setup needs the cost signal accumulated
 and reported *separately* from reward -- that separation is the whole point of
 the constrained formulation (maximise return subject to E[cost] <= d, rather
 than folding the constraint into the reward with a hand-tuned penalty).
+
+`RewardModeWrapper` replaces the environment's reward with one derived from the
+goal-reached flag, which is what makes PointMaze's objective honest again. See
+its docstring.
 """
 
 from __future__ import annotations
 
 import gymnasium as gym
+
+REWARD_MODES = ("native", "goal_bonus", "step_cost")
+
+
+def goal_reached(info: dict) -> bool:
+    """Read the goal flag under either project convention.
+
+    PointMaze emits `success`; GridNav emits `is_success`. `ppo/utils.py::Logger`
+    already tries them in this order, and disagreeing about the order is how the
+    project lost a success curve to a flat zero line once already
+    (RESULTS_POINTMAZE.md section 6, "the project's third missing-series incident").
+    """
+    return bool(info.get("success", info.get("is_success", False)))
+
+
+class RewardModeWrapper(gym.Wrapper):
+    """Replace the reward with one derived from the goal-reached flag.
+
+    Why this exists
+    ---------------
+    `RESULTS_POINTMAZE.md` section 4 established that PointMaze's DENSE reward is
+    a perverse objective. It pays `exp(-distance)` in (0, 1] every step with no
+    step penalty, so under `continuing_task=False` reaching the goal terminates
+    the episode and FORFEITS the rest of the reward. A policy that parks just
+    outside the 0.45 goal radius and idles for 300 steps scores far more than one
+    that finishes in 27. Both our PPO and SB3 independently learned to loiter,
+    and every change that improved the optimiser lowered the success rate.
+
+    Both modes here remove that incentive completely:
+
+    * ``goal_bonus`` -- 1.0 on the goal step, 0.0 elsewhere. Episodic return is
+      exactly 1 if the goal was reached and 0 otherwise, so RETURN IS THE SUCCESS
+      RATE. On the sparse PointMaze ids this reproduces the native reward
+      exactly, which is a useful self-check (see tests/test_reward_modes.py).
+    * ``step_cost`` -- 0.0 on the goal step, -1.0 elsewhere. Episodic return is
+      exactly minus the time to the goal, so MAXIMISING RETURN IS MINIMISING TIME.
+
+    Deriving from the flag rather than shifting the underlying reward keeps the
+    wrapper env-agnostic and independently testable, and means the two modes
+    cannot silently disagree about what "reached" means.
+
+    Note for `step_cost`: never combine it with `normalize_reward`. The reward is
+    a constant -1 everywhere except one step, so a running-std normaliser divides
+    by roughly zero. `ppo/config.py::finalize` raises rather than let that happen.
+    """
+
+    def __init__(self, env: gym.Env, mode: str = "native"):
+        super().__init__(env)
+        if mode not in REWARD_MODES:
+            raise ValueError(f"reward_mode must be one of {REWARD_MODES}, got {mode!r}")
+        self.mode = mode
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        if self.mode != "native":
+            reached = float(goal_reached(info))
+            reward = reached if self.mode == "goal_bonus" else reached - 1.0
+        return obs, reward, terminated, truncated, info
 
 
 class EpisodeCostWrapper(gym.Wrapper):

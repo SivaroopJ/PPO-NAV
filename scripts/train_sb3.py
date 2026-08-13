@@ -39,6 +39,7 @@ from stable_baselines3.common.vec_env import VecNormalize
 
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
+from envs.wrappers import RewardModeWrapper
 from ppo.config import parse_args, save_config
 
 
@@ -61,12 +62,21 @@ def main() -> Path:
     # MultiInputPolicy: it puts BOTH agents on byte-identical 8-dim inputs, and
     # a comparison where the oracle sees a different observation is not a
     # comparison. adapt_observations is a no-op on GridNav and classic control.
+    # The oracle must be trained on the SAME reward, in the same wrapper order as
+    # ppo/utils.py::make_env: substitute the reward first, on the raw env, then
+    # flatten. An oracle optimising a different objective validates nothing --
+    # "a handicapped oracle is worse than no oracle" (RESULTS_POINTMAZE.md §2).
+    def wrap(env):
+        if args.reward_mode != "native":
+            env = RewardModeWrapper(env, args.reward_mode)
+        return adapt_observations(env)
+
     vec_env = make_vec_env(
         args.env_id,
         n_envs=args.num_envs,
         seed=args.seed,
         env_kwargs=env_kwargs,
-        wrapper_class=adapt_observations,
+        wrapper_class=wrap,
     )
     if args.normalize_obs or args.normalize_reward:
         # Our side normalises per sub-env inside make_env; SB3's equivalent is
