@@ -40,6 +40,8 @@ from envs.constraints import ConstraintConfig, ConstraintEngine, PositionHistory
 ACTION_NAMES = ("up", "down", "left", "right")
 MOVES = np.array([[-1, 0], [1, 0], [0, -1], [0, 1]], dtype=np.int64)
 
+GOAL_MOVE_MODES = ("random_walk", "patrol_row", "patrol_col", "flee")
+
 
 @dataclass
 class GridNavConfig:
@@ -72,7 +74,13 @@ class GridNavConfig:
     hazard_terminates: bool = True
     n_reward_tiles: int = 0
     reward_tile_value: float = 0.25
-    goal_move_every: int = 0  # 0 = static goal; k > 0 = random-walk every k steps
+    goal_move_every: int = 0  # 0 = static goal; k > 0 = the goal moves every k steps
+    goal_move_mode: str = "random_walk"  # random_walk | patrol_row | patrol_col | flee
+    goal_move_steps: int = 1  # cells per move event
+    # Goal speed is goal_move_steps / goal_move_every. Two knobs rather than one
+    # because `goal_move_every` alone saturates at 1 cell per step -- and
+    # RESULTS.md section 3 found the performance cliff is exactly THERE (k=2 ->
+    # optimality 0.998, k=1 -> 0.424), so the interesting region is past it.
     randomize_layout_each_episode: bool = True
 
     # --- soft constraints (see envs/constraints.py) -----------------------
@@ -92,6 +100,12 @@ class GridNavConfig:
             self.constraint = ConstraintConfig(**self.constraint)
         if self.size < 2:
             raise ValueError(f"size must be >= 2, got {self.size}")
+        if self.goal_move_mode not in GOAL_MOVE_MODES:
+            raise ValueError(
+                f"goal_move_mode must be one of {GOAL_MOVE_MODES}, got {self.goal_move_mode!r}"
+            )
+        if self.goal_move_steps < 1:
+            raise ValueError(f"goal_move_steps must be >= 1, got {self.goal_move_steps}")
         n_cells = self.size * self.size
         n_blocked = self.n_walls + self.n_hazards + self.n_reward_tiles + self.constraint.n_cells
         if n_blocked + 2 > n_cells:
@@ -145,6 +159,7 @@ class GridNavEnv(gym.Env):
         self._pos_history = PositionHistory(cfg.constraint.backtrack_steps)
         self._freeze = 0
         self._n_violations = 0
+        self._goal_patrol_sign = 1
 
         n = cfg.size
         self._buf = np.zeros((len(self.plane_names), n, n), dtype=np.float32)
@@ -206,6 +221,7 @@ class GridNavEnv(gym.Env):
         self._t = 0
         self._freeze = 0
         self._n_violations = 0
+        self._goal_patrol_sign = 1
         self._pos_history.reset(self._agent)
         self._validate_layout()
         if self._constraints is not None:
@@ -335,7 +351,7 @@ class GridNavEnv(gym.Env):
             self._constraints.move_regions(self.np_random, self._walls)
 
         if self.cfg.goal_move_every and self._t % self.cfg.goal_move_every == 0 and not terminated:
-            self._random_walk_goal()
+            self._move_goal()
 
         truncated = bool(not terminated and self._t >= self.max_steps)
 
@@ -414,13 +430,93 @@ class GridNavEnv(gym.Env):
         self._reward_tiles[pos] = 0.0
         return got
 
-    def _random_walk_goal(self) -> None:
+    def _move_goal(self) -> None:
+        """Advance the goal by `goal_move_steps` cells in the configured mode.
+
+        Every mode obeys the same legality rule -- never onto a wall, out of
+        bounds, or onto the agent -- and every mode leaves the goal put rather
+        than failing when it is boxed in.
+
+        `random_walk` with `goal_move_steps=1` is the ORIGINAL behaviour, RNG
+        draw for RNG draw, so RESULTS.md section 3's moving-goal numbers are
+        still reproducible. `tests/test_dynamic_goal.py` pins that.
+
+        A random walk commits to ONE direction per move event and repeats it,
+        rather than re-sampling per cell. Re-sampling makes `goal_move_steps` a
+        diffusion knob instead of a speed knob, and diffusion is *easier* to
+        catch: measured with a greedy-chase heuristic on 5x5, re-sampling twice
+        per step scored 100% against 52% for a single step, because two
+        independent moves frequently cancel. Committing to a direction moves the
+        goal `goal_move_steps` cells and is genuinely faster.
+
+        `flee` re-decides each sub-step by design -- fleeing is reactive, and every
+        sub-step still increases the distance, so it is speed either way.
+        """
+        mode = self.cfg.goal_move_mode
+        k = max(1, self.cfg.goal_move_steps)
+        if mode == "random_walk":
+            self._step_goal_random(repeat=k)
+        elif mode == "flee":
+            for _ in range(k):
+                self._step_goal_flee()
+        else:
+            axis = 0 if mode == "patrol_row" else 1
+            for _ in range(k):
+                self._step_goal_patrol(axis=axis)
+
+    def _goal_can_occupy(self, cand) -> bool:
+        return not self._is_blocked(cand) and not np.array_equal(cand, self._agent)
+
+    def _step_goal_random(self, repeat: int = 1) -> None:
+        # Exactly ONE permutation draw per move event, whatever `repeat` is --
+        # the same number the original _random_walk_goal made, which is what
+        # keeps RESULTS.md section 3 reproducible.
         order = self.np_random.permutation(len(MOVES))
         for a in order:
             cand = self._goal + MOVES[a]
-            if not self._is_blocked(cand) and not np.array_equal(cand, self._agent):
+            if self._goal_can_occupy(cand):
                 self._goal = cand
+                # Carry on in the SAME direction for the rest of the event.
+                for _ in range(repeat - 1):
+                    cand = self._goal + MOVES[a]
+                    if not self._goal_can_occupy(cand):
+                        break
+                    self._goal = cand
                 return  # if fully boxed in, the goal simply stays put
+
+    def _step_goal_flee(self) -> None:
+        """Move to the legal neighbour furthest from the agent -- a pursuit task.
+
+        Ties are broken by np_random rather than by move order, or the goal would
+        drift along a fixed diagonal and the task would be easier than it looks.
+        """
+        best, best_d = None, -1
+        for a in self.np_random.permutation(len(MOVES)):
+            cand = self._goal + MOVES[a]
+            if not self._goal_can_occupy(cand):
+                continue
+            d = int(np.abs(cand - self._agent).sum())
+            if d > best_d:
+                best, best_d = cand, d
+        # Only move if it does not bring the goal CLOSER; standing still is a
+        # legitimate flee when the agent has it cornered.
+        if best is not None and best_d >= int(np.abs(self._goal - self._agent).sum()):
+            self._goal = best
+
+    def _step_goal_patrol(self, axis: int) -> None:
+        """Sweep along one axis, reversing at a wall or the edge.
+
+        Deterministic motion is LEARNABLE where a random walk is not, which is
+        what separates "the goal moves" from "the goal is unpredictable".
+        """
+        for _ in range(2):  # try the current direction, then the reverse
+            delta = np.zeros(2, dtype=np.int64)
+            delta[axis] = self._goal_patrol_sign
+            cand = self._goal + delta
+            if self._goal_can_occupy(cand):
+                self._goal = cand
+                return
+            self._goal_patrol_sign *= -1
 
     def _sample_cells(self, k: int, occupied: np.ndarray) -> np.ndarray:
         """Sample k distinct free cells without replacement. Fails loudly."""

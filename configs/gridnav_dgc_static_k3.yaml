@@ -1,0 +1,31 @@
+# TASK 3(a): a dynamic goal WITH constraints. Static constraint, goal random-walking every 3 steps.
+#
+# 8x8 with max_steps 48, the same geometry as the week-2 constraint sweep, so
+# these numbers sit directly against configs/gridnav_c_*.yaml. The constraint
+# block is copied verbatim from there; only the goal motion varies.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_dgc_*.yaml' --seeds 1 2 3
+exp_name: ppo_dgc_static_k3
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  goal_move_every: 3
+  constraint:
+    kind: static
+    n_regions: 3
+    region_size: 1
+    violation: backtrack
+    backtrack_steps: 1
+    penalty: -1.0

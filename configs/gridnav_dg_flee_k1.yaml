@@ -1,0 +1,26 @@
+# TASK 3(b): a dynamic goal, WITHOUT constraints. Pursuit at full speed -- the hardest goal motion here.
+#
+# 5x5 with max_steps 40 rather than the 4*size=20 default: a moving goal has to
+# stay catchable, and the CONTROL uses 40 too or the comparison is confounded.
+# RESULTS.md section 3 measured the existing k sweep and found a cliff at k=1
+# (static-trained zero-shot: 0.998 at k=2, 0.424 at k=1; retrained at k=1: 0.976).
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_dg_*.yaml' --seeds 1 2 3
+exp_name: ppo_dg_flee_k1
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 5
+  max_steps: 40
+  goal_move_every: 1
+  goal_move_mode: flee

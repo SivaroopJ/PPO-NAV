@@ -1,0 +1,30 @@
+# TASK 3(a): a dynamic goal WITH constraints. MOVING constraint and a moving goal: nothing in the layout holds still.
+#
+# 8x8 with max_steps 48, the same geometry as the week-2 constraint sweep, so
+# these numbers sit directly against configs/gridnav_c_*.yaml. The constraint
+# block is copied verbatim from there; only the goal motion varies.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_dgc_*.yaml' --seeds 1 2 3
+exp_name: ppo_dgc_moving_k2
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  goal_move_every: 2
+  constraint:
+    kind: moving
+    n_regions: 3
+    move_every: 2
+    move_mode: random_walk
+    penalty: -1.0

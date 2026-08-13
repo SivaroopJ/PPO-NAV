@@ -148,3 +148,20 @@ tb: ## tensorboard over all runs
 
 clean: ## remove caches (leaves runs/ and figures/ alone)
 	find . -name __pycache__ -type d -prune -exec rm -rf {} + ; rm -rf .pytest_cache
+
+# --- week 2: dynamic goals (PLAN_Week2.md section 6) -------------------------
+
+sweep-dynamic-goal: ## 13 dynamic-goal configs x 3 seeds, 7-wide
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_dg_*.yaml' 'configs/gridnav_dgc_*.yaml' \
+	    --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+transfer-dynamic-goal: ## train-speed x eval-speed matrix (eval only, minutes)
+	$(PY) scripts/transfer_matrix.py \
+	    --checkpoints 'runs/GridNav-v0__ppo_dg_*/model.pt' \
+	    --axis env.goal_move_every --values 0 1 2 3 \
+	    --metric optimality_ratio --out RESULTS_DYNAMIC_GOAL_transfer.md
+
+summarize-dynamic-goal: ## cross-config table
+	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_dg*' --group \
+	    --title 'Week 2, task 3: dynamic goals' \
+	    --out RESULTS_DYNAMIC_GOAL_table.md --csv runs/dynamic_goal_summary.csv
