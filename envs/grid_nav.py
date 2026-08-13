@@ -89,6 +89,19 @@ class GridNavConfig:
     # the subsystem entirely -- no planes, no reward terms, no RNG draws.
     constraint: ConstraintConfig = field(default_factory=ConstraintConfig)
 
+    # --- partial observability --------------------------------------------
+    obs_window: int | None = None
+    """None = the full grid. An odd w >= 3 gives a w x w egocentric crop.
+
+    The agent sees only its own neighbourhood, so on an 8x8 grid with a randomly
+    placed goal a w=3 window shows the goal about 14% of the time. That is a
+    genuine POMDP, and a plain MLP has no memory to compensate -- which is the
+    experiment, not a defect. `Args.frame_stack` is the mitigation to compare
+    against."""
+    obs_oob_plane: bool = True
+    """Emit a plane marking in-grid cells. Without it a crop cannot distinguish
+    a wall from the edge of the world, which is a different task."""
+
     # --- misc -------------------------------------------------------------
     cell_px: int = 32  # render scale
     info_verbose: bool = False  # emit agent/goal arrays in info (eval only)
@@ -106,6 +119,20 @@ class GridNavConfig:
             )
         if self.goal_move_steps < 1:
             raise ValueError(f"goal_move_steps must be >= 1, got {self.goal_move_steps}")
+        if self.obs_window is not None:
+            if self.obs_window % 2 == 0:
+                raise ValueError(
+                    f"obs_window must be odd so the agent sits at the centre, "
+                    f"got {self.obs_window}"
+                )
+            if self.obs_window < 3:
+                raise ValueError(f"obs_window must be >= 3, got {self.obs_window}")
+            if self.obs_window >= 2 * self.size:
+                raise ValueError(
+                    f"obs_window {self.obs_window} >= 2*size {2 * self.size}: the crop "
+                    f"always contains the whole grid, so it is the full state with "
+                    f"padding. Use obs_window: null instead."
+                )
         n_cells = self.size * self.size
         n_blocked = self.n_walls + self.n_hazards + self.n_reward_tiles + self.constraint.n_cells
         if n_blocked + 2 > n_cells:
@@ -149,6 +176,17 @@ class GridNavEnv(gym.Env):
         # Constraint planes come last, so every existing observation layout is
         # unchanged and a v0 checkpoint still describes the same input.
         self.plane_names.extend(cfg.constraint.plane_names())
+
+        # Partial observability: an egocentric crop. The agent plane is dropped
+        # (the agent is always the crop centre, so it carries no information and
+        # would waste w*w inputs) and replaced by an in-bounds mask, without
+        # which "wall" and "off the map" are indistinguishable -- a different
+        # task from the one intended.
+        self._window = cfg.obs_window
+        if self._window is not None:
+            self.plane_names = [p for p in self.plane_names if p != "agent"]
+            if cfg.obs_oob_plane:
+                self.plane_names.insert(0, "in_bounds")
         self._plane_idx = {name: i for i, name in enumerate(self.plane_names)}
 
         # Instantiated ONLY when enabled -- a disabled engine must draw no random
@@ -162,10 +200,17 @@ class GridNavEnv(gym.Env):
         self._goal_patrol_sign = 1
 
         n = cfg.size
+        # The buffer is always full-grid; the crop is taken from it at the end of
+        # _get_obs, so every plane is written the same way whether or not the
+        # observation is windowed.
         self._buf = np.zeros((len(self.plane_names), n, n), dtype=np.float32)
+        self._obs_side = n if self._window is None else self._window
 
         self.observation_space = spaces.Box(
-            low=0.0, high=1.0, shape=(len(self.plane_names) * n * n,), dtype=np.float32
+            low=0.0,
+            high=1.0,
+            shape=(len(self.plane_names) * self._obs_side * self._obs_side,),
+            dtype=np.float32,
         )
         self.action_space = spaces.Discrete(len(MOVES))
 
@@ -368,7 +413,10 @@ class GridNavEnv(gym.Env):
     def _get_obs(self) -> np.ndarray:
         buf = self._buf
         buf.fill(0.0)
-        buf[self._plane_idx["agent"]][tuple(self._agent)] = 1.0
+        if "agent" in self._plane_idx:  # dropped when windowed -- always the centre
+            buf[self._plane_idx["agent"]][tuple(self._agent)] = 1.0
+        if "in_bounds" in self._plane_idx:
+            buf[self._plane_idx["in_bounds"]] = 1.0
         buf[self._plane_idx["goal"]][tuple(self._goal)] = 1.0
         if "walls" in self._plane_idx:
             buf[self._plane_idx["walls"]] = self._walls
@@ -387,10 +435,32 @@ class GridNavEnv(gym.Env):
                 # observation a pure (C, H, W) stack, so the windowed crop, the
                 # render path and any future CNN all work with no special case.
                 buf[self._plane_idx["constraint_clock"]] = self._constraints.clock()
+        if self._window is not None:
+            # _crop() builds a fresh array, so it is already unaliased.
+            return self._crop(buf).reshape(-1)
         # .copy() is MANDATORY: reshape(-1) on a contiguous array returns a VIEW
         # of self._buf, so without it every observation stored in a rollout
         # buffer would alias and be silently overwritten by the next step.
         return buf.reshape(-1).copy()
+
+    def _crop(self, buf: np.ndarray) -> np.ndarray:
+        """The w x w egocentric window around the agent, zero-padded off-grid.
+
+        Padding with zeros is what makes the `in_bounds` plane necessary: an
+        off-grid cell reads as "no wall, no goal, nothing", which is exactly what
+        an empty in-grid cell reads as. `in_bounds` is 1.0 inside the grid and 0.0
+        outside, so the two are distinguishable.
+        """
+        w = self._window
+        k = w // 2
+        n = self.cfg.size
+        r, c = int(self._agent[0]), int(self._agent[1])
+        out = np.zeros((buf.shape[0], w, w), dtype=np.float32)
+        # Source rectangle, clipped to the grid; destination offset by the clip.
+        r0, r1 = max(0, r - k), min(n, r + k + 1)
+        c0, c1 = max(0, c - k), min(n, c + k + 1)
+        out[:, r0 - (r - k) : r1 - (r - k), c0 - (c - k) : c1 - (c - k)] = buf[:, r0:r1, c0:c1]
+        return out
 
     def _get_info(self, success: bool = False, cost: float = 0.0, violated: bool = False) -> dict:
         info = {

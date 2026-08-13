@@ -115,6 +115,14 @@ class Args:
     normalize_reward: bool = False
     """NEW. Running-std reward scaling, plus a clip to +-10. Detail #15.
     Separate flag from normalize_obs because it is far less often needed."""
+    frame_stack: int = 1
+    """NEW. Concatenate the last k observations. 1 = off.
+
+    The memory mitigation for partial observability (env.obs_window): an MLP has
+    no recurrence, so a windowed agent cannot remember where it has already
+    looked. Stacking k frames gives it a k-step horizon and nothing more, which
+    is the point of the ablation -- it should help at moderate windows and fail
+    at small ones."""
 
     # --- filled in at runtime ------------------------------------------------
     batch_size: int = 0
@@ -144,6 +152,8 @@ class Args:
                 f"discount equals the agent's: env.shaping_gamma={self.env.shaping_gamma} "
                 f"!= gamma={self.gamma}. Fix one of them."
             )
+        if self.frame_stack < 1:
+            raise ValueError(f"frame_stack must be >= 1, got {self.frame_stack}")
         return self
 
     @property

@@ -1,0 +1,50 @@
+# TASK 4: partial observability. A 5x5 egocentric window, frame_stack 4.
+#
+# The agent sees a 5x5 egocentric window instead of the whole grid. The agent plane is dropped
+# (it is always the crop centre) and an `in_bounds` plane replaces it, so the
+# edge of the world is distinguishable from a wall.
+#
+# 8x8 with max_steps 64 rather than the 4*size=32 default: searching for a goal
+# you cannot see needs time, and the CONTROL uses 64 too. 2M steps rather than
+# 1M because the windowed arms learn more slowly.
+#
+# PREDICTION, written before running (the point of writing it down):
+#   w=3 sees 9 of 64 cells and the goal about 14% of steps -- measured, see
+#   tests/test_partial_obs.py -- so it should sit near its own random baseline.
+#   w=7 covers 49 of 64 and should approach the control. w=5 is where the
+#   boundary should fall, and is the run to read first.
+#
+# frame_stack is the memory mitigation: an MLP has no recurrence, so a windowed
+# agent cannot remember where it already looked. Stacking gives a k-step horizon
+# and nothing more.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_po_*.yaml' --seeds 1 2 3
+#
+# BASELINE. Unlike the constraint sweep, every unconstrained arm here shares one
+# random baseline: the window changes what the AGENT sees, not the dynamics, and
+# a random policy ignores its observation. Measured 40.8% success for all of
+# w=3/5/7/full (400 episodes), and 40.0% for the constrained combo arm. So any
+# difference between these arms is purely an observability effect -- which is
+# what makes this a clean ablation. It is NOT the 0.177 of RESULTS.md, which is
+# a 5x5 20-step number.
+#   python scripts/eval.py --policy random --config-env configs/gridnav_po_full_fs1.yaml \
+#       --episodes 2000 --out-json runs/random_gridnav_po.json
+exp_name: ppo_po_w5_fs4
+env_id: GridNav-v0
+total_timesteps: 2000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+frame_stack: 4
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 64
+  obs_window: 5
+  obs_oob_plane: true

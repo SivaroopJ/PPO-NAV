@@ -102,6 +102,17 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
         env = EpisodeCostWrapper(env)
         env = adapt_observations(env)
 
+        # Frame stacking sits INSIDE the vector env, per sub-env, which is what
+        # makes it safe under AutoresetMode.SAME_STEP: infos["final_obs"] is
+        # produced by THIS wrapped env, so the truncation bootstrap in
+        # ppo/train.py receives a correctly stacked final observation rather than
+        # a single frame quietly fed to a network expecting k of them.
+        # FrameStackObservation yields a (k, obs_dim) Box, so flatten it for the
+        # MLP. tests/test_partial_obs.py asserts the final_obs shape end to end.
+        if args.frame_stack > 1:
+            env = gym.wrappers.FrameStackObservation(env, stack_size=args.frame_stack)
+            env = gym.wrappers.FlattenObservation(env)
+
         # Detail #14/#15 of the 37. Order matters: normalise AFTER flattening,
         # and clip after normalising. Off by default -- see Args.normalize_obs
         # for why GridNav must never turn this on.

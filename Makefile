@@ -165,3 +165,17 @@ summarize-dynamic-goal: ## cross-config table
 	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_dg*' --group \
 	    --title 'Week 2, task 3: dynamic goals' \
 	    --out RESULTS_DYNAMIC_GOAL_table.md --csv runs/dynamic_goal_summary.csv
+
+# --- week 2: partial observability (PLAN_Week2.md section 7) -----------------
+
+sweep-partial-obs: ## 9 window x frame-stack configs x 3 seeds, 7-wide
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_po_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+baseline-partial-obs: ## one shared random baseline (the window does not change the dynamics)
+	$(PY) scripts/eval.py --policy random --config-env configs/gridnav_po_full_fs1.yaml \
+	    --episodes 2000 --seed 0 --out-json runs/random_gridnav_po.json
+
+summarize-partial-obs: ## cross-config table
+	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_po_*' --group \
+	    --title 'Week 2, task 4: partial observability' \
+	    --out RESULTS_PARTIAL_OBS_table.md --csv runs/partial_obs_summary.csv
