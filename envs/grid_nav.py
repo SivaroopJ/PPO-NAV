@@ -366,6 +366,8 @@ class GridNavEnv(gym.Env):
                 buf[self._plane_idx["constraint_active"]] = self._constraints.active_mask()
             if "constraint_latent" in self._plane_idx:
                 buf[self._plane_idx["constraint_latent"]] = self._constraints.latent_mask()
+            if "constraint_trigger" in self._plane_idx:
+                buf[self._plane_idx["constraint_trigger"]] = self._constraints.trigger_mask()
             if "constraint_clock" in self._plane_idx:
                 # A whole plane for one scalar is wasteful, but it keeps the
                 # observation a pure (C, H, W) stack, so the windowed crop, the
@@ -480,7 +482,8 @@ class GridNavEnv(gym.Env):
         if self.cfg.n_reward_tiles:
             img[self._reward_tiles > 0] = (240, 200, 60)
         if self._constraints is not None:
-            img[self._constraints.latent_mask()] = (150, 140, 210)  # dormant / trigger
+            img[self._constraints.latent_mask()] = (150, 140, 210)  # dormant region
+            img[self._constraints.trigger_mask()] = (250, 230, 120)  # arms the lockout
             img[self._constraints.active_mask()] = (230, 120, 40)  # forbidden now
         img[self._hazards] = (200, 60, 60)
         img[tuple(self._goal)] = (60, 180, 75)
@@ -493,9 +496,10 @@ class GridNavEnv(gym.Env):
     def _render_ansi(self) -> str:
         """Cheapest possible policy debugger. `A`=agent, `G`=goal, `#`=wall,
         `X`=hazard, `$`=reward tile, `!`=constraint forbidden now, `?`=constraint
-        dormant or trigger, `.`=empty."""
+        dormant, `T`=trigger (entering it arms the lockout), `.`=empty."""
         active = self._constraints.active_mask() if self._constraints else None
         latent = self._constraints.latent_mask() if self._constraints else None
+        trigger = self._constraints.trigger_mask() if self._constraints else None
         rows = []
         for r in range(self.cfg.size):
             row = []
@@ -510,6 +514,8 @@ class GridNavEnv(gym.Env):
                     row.append("X")
                 elif active is not None and active[r, c]:
                     row.append("!")
+                elif trigger is not None and trigger[r, c]:
+                    row.append("T")
                 elif latent is not None and latent[r, c]:
                     row.append("?")
                 elif self.cfg.n_reward_tiles and self._reward_tiles[r, c] > 0:

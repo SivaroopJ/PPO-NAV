@@ -33,5 +33,6 @@ env:
     lockout_horizon: 0
     penalty: -1.0
     observe_active: false
+    observe_trigger: false
     observe_latent: false
     observe_clock: false
