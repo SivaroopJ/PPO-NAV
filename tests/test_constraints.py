@@ -447,7 +447,7 @@ def test_reset_observation_describes_the_first_step():
     [
         ("static", ["constraint_active"]),
         ("moving", ["constraint_active"]),
-        ("trigger_lockout", ["constraint_active", "constraint_latent", "constraint_clock"]),
+        ("trigger_lockout", ["constraint_active", "constraint_latent", "constraint_trigger", "constraint_clock"]),
         ("periodic", ["constraint_active", "constraint_latent", "constraint_clock"]),
     ],
 )
@@ -481,6 +481,7 @@ def test_blind_config_emits_no_constraint_planes_but_still_enforces():
         n_regions=1,
         observe_active=False,
         observe_latent=False,
+        observe_trigger=False,
         observe_clock=False,
     )
     assert not any(p.startswith("constraint") for p in env.plane_names)
@@ -719,3 +720,64 @@ def test_ansi_render_shows_active_and_latent_cells():
     env._constraints._lock_until = -1
     env._constraints.advance_to(env._constraints._t)
     assert "!" in env.render(), "armed region should render as !"
+
+
+# ---------------------------------------------------------------------------
+# 11. triggers are a SEPARATE plane from dormant regions
+
+
+def test_triggers_are_not_in_the_latent_plane():
+    """Merging them cost the agent the task.
+
+    A trigger is the action that CAUSES the lockout; a dormant region is
+    currently free. With 3 2x2 regions and 4 triggers, one merged plane marks 16
+    of 64 cells with no way to tell which 4 are dangerous. Measured before the
+    split: `lock_ep` reached 7.5% greedy success against a 29% random baseline,
+    and did no better than the deliberately blind control.
+    """
+    env = make(kind="trigger_lockout", n_regions=1, n_triggers=1)
+    place(env, regions=[[(4, 4)]], triggers=[(0, 1)])
+    eng = env._constraints
+    assert eng.trigger_mask()[0, 1], "the trigger must be in the trigger plane"
+    assert not eng.latent_mask()[0, 1], "the trigger must NOT be in the latent plane"
+    assert eng.latent_mask()[4, 4], "the dormant region belongs in the latent plane"
+    assert not eng.trigger_mask()[4, 4]
+
+
+def test_trigger_plane_empties_once_the_lockout_is_armed():
+    """After firing, there is nothing left to warn about."""
+    env = make(kind="trigger_lockout", n_regions=1, n_triggers=1)
+    place(env, regions=[[(4, 4)]], triggers=[(0, 1)])
+    eng = env._constraints
+    assert eng.trigger_mask().any()
+    eng.advance_to(1)
+    eng.on_enter(np.array([0, 1]))
+    assert not eng.trigger_mask().any()
+    assert not eng.latent_mask().any(), "the region is armed now, not dormant"
+    assert eng.active_mask()[4, 4]
+
+
+def test_only_trigger_lockout_emits_a_trigger_plane():
+    for kind in ("static", "moving", "periodic"):
+        env = make(kind=kind, n_regions=1)
+        assert "constraint_trigger" not in env.plane_names
+
+
+def test_trigger_plane_reaches_the_observation():
+    env = make(kind="trigger_lockout", n_regions=1, n_triggers=1)
+    place(env, regions=[[(3, 3)]], triggers=[(1, 1)])
+    n = env.cfg.size
+    obs, *_ = env.step(0)
+    planes = obs.reshape(len(env.plane_names), n, n)
+    eng = env._constraints
+    assert np.array_equal(planes[env._plane_idx["constraint_trigger"]], eng.trigger_mask())
+    assert np.array_equal(planes[env._plane_idx["constraint_latent"]], eng.latent_mask())
+
+
+def test_ansi_render_distinguishes_triggers_from_dormant_regions():
+    env = make(kind="trigger_lockout", n_regions=1, n_triggers=1)
+    env.render_mode = "ansi"
+    place(env, regions=[[(3, 3)]], triggers=[(1, 1)])
+    out = env.render()
+    assert "T" in out, "a trigger should render as T"
+    assert "?" in out, "a dormant region should render as ?"

@@ -96,6 +96,7 @@ class ConstraintConfig:
     # --- observability ----------------------------------------------------
     observe_active: bool = True
     observe_latent: bool = True
+    observe_trigger: bool = True
     observe_clock: bool = True
 
     def __post_init__(self) -> None:
@@ -153,13 +154,18 @@ class ConstraintConfig:
 
     @property
     def has_latent_state(self) -> bool:
-        """Can a region be dormant, or a trigger be un-fired?
+        """Can a region be dormant -- passable now, forbidden later?
 
-        `static` and `moving` regions are always armed and have no triggers, so
-        their latent plane would be constant zero -- a dead input the policy must
-        learn to ignore. Only emit it where it carries information.
+        `static` and `moving` regions are always armed, so their latent plane
+        would be constant zero -- a dead input the policy must learn to ignore.
+        Only emit it where it carries information.
         """
         return self.kind in ("trigger_lockout", "periodic")
+
+    @property
+    def has_triggers(self) -> bool:
+        """Only `trigger_lockout` has cells whose ENTRY arms the constraint."""
+        return self.kind == "trigger_lockout"
 
     @property
     def has_clock(self) -> bool:
@@ -178,6 +184,8 @@ class ConstraintConfig:
             names.append("constraint_active")
         if self.observe_latent and self.has_latent_state:
             names.append("constraint_latent")
+        if self.observe_trigger and self.has_triggers:
+            names.append("constraint_trigger")
         if self.observe_clock and self.has_clock:
             names.append("constraint_clock")
         return names
@@ -315,14 +323,27 @@ class ConstraintEngine:
         return self._active
 
     def latent_mask(self) -> np.ndarray:
-        """Triggers not yet fired, plus regions that could become forbidden."""
+        """Regions that are passable now but can become forbidden.
+
+        Deliberately does NOT include triggers. The two have opposite meanings --
+        entering a trigger is the ACTION THAT CAUSES the lockout, entering a
+        dormant region is currently free -- and merging them cost the agent the
+        whole task: with 3 2x2 regions and 4 triggers, a single latent plane
+        marks 16 of 64 cells with no way to tell which 4 are the dangerous ones.
+        The `lock_ep` policy learned nothing (7.5% greedy success against a 29%
+        random baseline) and did no better than the deliberately blind control.
+        """
         latent = np.zeros((self.size, self.size), dtype=bool)
-        if not self._fired:
-            latent |= self._triggers
         if not self._regions_armed():
             for region in self._regions:
                 latent |= region
         return latent
+
+    def trigger_mask(self) -> np.ndarray:
+        """Trigger cells that have not yet fired. Empty once the lockout is armed."""
+        if self._fired:
+            return np.zeros((self.size, self.size), dtype=bool)
+        return self._triggers
 
     def clock(self) -> float:
         """A scalar in [0, 1] summarising the time-varying part of the state.
