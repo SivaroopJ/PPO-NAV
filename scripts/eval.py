@@ -58,6 +58,8 @@ class EvalArgs:
     """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
     Taken from the checkpoint for --policy checkpoint; pass explicitly for
     --policy random / sb3 so the baseline matches the trained setting."""
+    reward_scale: float = 1.0
+    """Mirrors Args.reward_scale; read from the checkpoint."""
     reward_mode: str = "native"
     """Reward substitution, mirroring Args.reward_mode. Read from the checkpoint
     for --policy checkpoint; pass explicitly for --policy random / sb3 so the
@@ -89,7 +91,7 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
     # env's native reward would report a number the agent was never trained on --
     # the reported return has to be the objective that was optimised.
     if args.reward_mode != "native":
-        env = RewardModeWrapper(env, args.reward_mode)
+        env = RewardModeWrapper(env, args.reward_mode, args.reward_scale)
     return adapt_observations(env)
 
 
@@ -151,6 +153,7 @@ def evaluate(args: EvalArgs) -> dict:
         args.env_id = saved.get("env_id", args.env_id)
         # Older checkpoints predate reward_mode and default to "native".
         args.reward_mode = saved.get("reward_mode", "native")
+        args.reward_scale = float(saved.get("reward_scale", 1.0))
         env = _build_env(args, env_cfg, env_kwargs)
 
         continuous = isinstance(env.action_space, gym.spaces.Box)
@@ -306,6 +309,7 @@ def _apply_config_env(args: EvalArgs) -> EvalArgs:
     args.env_id = train.env_id
     args.env = train.env
     args.reward_mode = train.reward_mode
+    args.reward_scale = train.reward_scale
     if train.env_kwargs:
         args.env_kwargs = dict(train.env_kwargs)
     return args

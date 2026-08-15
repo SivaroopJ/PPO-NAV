@@ -77,7 +77,7 @@ def main() -> Path:
     # "a handicapped oracle is worse than no oracle" (RESULTS_POINTMAZE.md §2).
     def wrap(env):
         if args.reward_mode != "native":
-            env = RewardModeWrapper(env, args.reward_mode)
+            env = RewardModeWrapper(env, args.reward_mode, args.reward_scale)
         return adapt_observations(env)
 
     vec_env = make_vec_env(

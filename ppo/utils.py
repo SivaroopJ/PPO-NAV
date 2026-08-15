@@ -99,7 +99,7 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
         # accounting, flattening, normalisation -- sees the reward the agent is
         # actually trained on. A no-op when reward_mode == "native".
         if args.reward_mode != "native":
-            env = RewardModeWrapper(env, args.reward_mode)
+            env = RewardModeWrapper(env, args.reward_mode, args.reward_scale)
         # Accumulate info["cost"] into info["episode_cost"] at episode end.
         # Without this, Logger falls back to the FINAL STEP's cost, which equals
         # the episode total only while hazard_terminates=True (lava can then be

@@ -115,6 +115,12 @@ class Args:
     normalize_reward: bool = False
     """NEW. Running-std reward scaling, plus a clip to +-10. Detail #15.
     Separate flag from normalize_obs because it is far less often needed."""
+    reward_scale: float = 1.0
+    """NEW. Multiplies the substituted reward (reward_mode != native).
+
+    Only a diagnostic: a positive scalar cannot change the optimal policy, but it
+    does change the return magnitude the critic must fit. See
+    RESULTS_POINTMAZE_SPARSE.md section 3."""
     reward_mode: str = "native"
     """NEW. Replace the env's reward with one derived from the goal-reached flag.
 

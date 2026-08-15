@@ -60,17 +60,29 @@ class RewardModeWrapper(gym.Wrapper):
     by roughly zero. `ppo/config.py::finalize` raises rather than let that happen.
     """
 
-    def __init__(self, env: gym.Env, mode: str = "native"):
+    def __init__(self, env: gym.Env, mode: str = "native", scale: float = 1.0):
         super().__init__(env)
         if mode not in REWARD_MODES:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}, got {mode!r}")
+        if scale <= 0.0:
+            raise ValueError(f"reward_scale must be > 0, got {scale}")
         self.mode = mode
+        self.scale = scale
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
         if self.mode != "native":
             reached = float(goal_reached(info))
             reward = reached if self.mode == "goal_bonus" else reached - 1.0
+            # `scale` multiplies the substituted reward. It exists to test one
+            # specific hypothesis (RESULTS_POINTMAZE_SPARSE.md section 3): that
+            # step_cost learns worse than goal_bonus because its RETURN SCALE
+            # (~-122) dominates the gradient budget, not because of its density.
+            # Scaling by 1/max_episode_steps puts returns in [-1, 0], matching
+            # goal_bonus's range while keeping a reward on every step.
+            # A positive scale cannot change the optimal policy: it is a positive
+            # affine transform of the objective.
+            reward *= self.scale
         return obs, reward, terminated, truncated, info
 
 

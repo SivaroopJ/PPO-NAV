@@ -301,3 +301,65 @@ def test_episode_cost_wrapper_still_functions_under_substitution():
             assert "episode_cost" in info
             break
     env.close()
+
+
+# ---------------------------------------------------------------------------
+# reward_scale -- the control for the return-scale hypothesis
+
+
+def test_reward_scale_multiplies_the_substituted_reward():
+    """A positive scalar cannot change the optimal policy, only the magnitude the
+    critic must fit. See RESULTS_POINTMAZE_SPARSE.md section 3."""
+    plain = RewardModeWrapper(gym.make(UMAZE_SPARSE, continuing_task=False), "step_cost")
+    scaled = RewardModeWrapper(
+        gym.make(UMAZE_SPARSE, continuing_task=False), "step_cost", scale=1 / 300
+    )
+    plain.reset(seed=6)
+    scaled.reset(seed=6)
+    for a in scripted_actions(400, seed=9):
+        _, r_plain, t1, tr1, _ = plain.step(a)
+        _, r_scaled, t2, tr2, _ = scaled.step(a)
+        assert r_scaled == pytest.approx(r_plain / 300)
+        assert (t1, tr1) == (t2, tr2)
+        if t1 or tr1:
+            plain.reset()
+            scaled.reset()
+    plain.close()
+    scaled.close()
+
+
+def test_reward_scale_leaves_native_mode_alone():
+    raw = gym.make(UMAZE_DENSE, continuing_task=False)
+    wrapped = RewardModeWrapper(gym.make(UMAZE_DENSE, continuing_task=False), "native", scale=0.01)
+    raw.reset(seed=1)
+    wrapped.reset(seed=1)
+    for a in scripted_actions(100, seed=2):
+        _, r_raw, t, tr, _ = raw.step(a)
+        _, r_new, _, _, _ = wrapped.step(a)
+        assert r_new == pytest.approx(r_raw), "native must stay a passthrough"
+        if t or tr:
+            raw.reset()
+            wrapped.reset()
+    raw.close()
+    wrapped.close()
+
+
+def test_non_positive_reward_scale_is_rejected():
+    for bad in (0.0, -1.0):
+        with pytest.raises(ValueError, match="reward_scale must be > 0"):
+            RewardModeWrapper(gym.make(UMAZE_SPARSE), "step_cost", scale=bad)
+
+
+def test_reward_scale_reaches_the_env_through_make_env():
+    from ppo.config import Args
+    from ppo.utils import make_env
+
+    args = Args(
+        env_id=UMAZE_SPARSE, env_kwargs={"continuing_task": False},
+        reward_mode="step_cost", reward_scale=1 / 300, normalize_obs=False,
+    ).finalize()
+    env = make_env(args, 0, "test")()
+    env.reset(seed=0)
+    _, reward, _, _, _ = env.step(np.zeros(2, dtype=np.float32))
+    assert reward == pytest.approx(-1 / 300)
+    env.close()
