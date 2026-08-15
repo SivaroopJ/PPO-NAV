@@ -29,7 +29,7 @@ episode continues. **`explained_variance` peaks between 0.40 and 0.95, with 15 o
 19 configs above 0.65.** The critic can fit these returns. That was the whole
 argument for the design, and it is the most important number in this document.
 
-Four further findings, none of them anticipated:
+Five further findings, none of them anticipated:
 
 * **A harsher penalty buys almost no safety and destroys the task.** Going from
   −0.25 to −5.0 moves cost only 1.41 → 0.85 while success collapses 98.9% → 13.1%.
@@ -40,6 +40,10 @@ Four further findings, none of them anticipated:
 * **The lockout horizon gives a clean monotone ladder** — 0.999 / 0.705 / 0.319 /
   0.182 success at T = 5 / 10 / 20 / episode — but **seeing the lockout state is
   worth nothing**: the deliberately blind control scores *higher* (§2.0).
+* **The absolute numbers are observation-limited, not budget-limited.** Doubling
+  the budget moves success 0.340 → 0.397 while the random baseline moves 0.285 →
+  0.362, so the margin *shrinks*; the same constraint under a 5×5 egocentric
+  window reaches 0.998 (§2.05).
 * **Merging trigger cells with dormant regions in one observation plane made the
   lockout task unlearnable.** Found by watching an ascii rollout, fixed in
   `e0c08f7`, and the reason the `trigger_lockout` rows were retrained.
@@ -128,6 +132,40 @@ the extra planes cost 192 input dimensions (320 against 128) for it. This is a
 null result on observability, and worth stating plainly — it was not the expected
 one, and it survives the trigger-plane fix in §4 that made the lockout learnable
 at all.
+
+### 2.05 The numbers are not budget-limited — but they are observation-limited
+
+The partial-observability branch trains the **same** static constraint and
+reaches 0.998 success at 0.04 violations, against `ppo_c_static`'s 0.340 and
+0.87. It differs in four ways: 2M steps rather than 1M, `max_steps: 64` rather
+than 48, a 5×5 egocentric window rather than the full grid, and 4 stacked frames
+rather than 1.
+
+`gridnav_c_static_long` isolates the first two — the identical constraint and the
+identical full-grid observation, re-run at 2M/64:
+
+| config | steps / max_steps | success | cost | random success on the same config |
+|---|---|---|---|---|
+| `ppo_c_static` | 1M / 48 | 0.340 | 0.87 | 0.285 |
+| `ppo_c_static_long` | **2M / 64** | 0.397 | 0.87 | **0.362** |
+
+Success rises from 0.340 to 0.397, but so does the random baseline, from 0.285 to
+0.362 — a longer episode gives a random walker more chances too. Measured against
+its own baseline the longer run is *worse*: a margin of +0.035 against +0.055.
+
+**So budget is not the limiting factor, and by elimination the observation is.**
+An egocentric window is translation-invariant — "is there a forbidden cell to my
+left" is the same input pattern everywhere on the grid — whereas the full-grid
+encoding puts the regions at absolute positions that are resampled every episode,
+so the policy has to learn a position-dependent map instead of a local rule. The
+2×2 that separates the window from the frame stacking is running as
+`gridnav_po_full_fs4_static` and `gridnav_po_w5_fs1_static`; see
+`RESULTS_PARTIAL_OBS.md` §2.4.
+
+This does not change any comparison *within* this file — every config here shares
+the full-grid observation, so the ranking stands — but it does mean the absolute
+numbers measure "this constraint under an absolute-coordinate observation", not
+"this constraint".
 
 ### 2.1 The penalty sweep is the headline
 
