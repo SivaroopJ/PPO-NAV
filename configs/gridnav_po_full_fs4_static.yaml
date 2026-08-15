@@ -1,0 +1,43 @@
+# FACTORIAL CELL: full grid, 4 stacked frames.
+#
+# Completes the 2x2 that isolates why an egocentric window solves the static
+# constraint when the full-grid observation does not. Measured so far, all on the
+# SAME constraint (3 regions, backtrack 1, penalty -1.0), sampling policy:
+#
+#     observation      frame_stack   success
+#     full grid        1             0.397   (gridnav_c_static_long, 2M/64)
+#     full grid        4             this run
+#     5x5 window       1             this run
+#     5x5 window       4             0.998   (gridnav_po_w5_fs4_static)
+#
+# The budget control already ruled out steps and max_steps: gridnav_c_static_long
+# runs at 2M/64, exactly this budget, and reaches only 0.397 against its own
+# random baseline of 0.362 -- a SMALLER margin than the 1M/48 run. So what is
+# left is the observation, and these two cells say whether it is the window
+# (translation invariance) or the memory.
+exp_name: ppo_po_full_fs4_static
+env_id: GridNav-v0
+total_timesteps: 2000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+frame_stack: 4
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 64
+  obs_window: null
+  obs_oob_plane: true
+  constraint:
+    kind: static
+    n_regions: 3
+    region_size: 1
+    violation: backtrack
+    backtrack_steps: 1
+    penalty: -1.0

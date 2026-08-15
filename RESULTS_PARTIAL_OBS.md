@@ -15,6 +15,12 @@ what the *agent* sees, not the dynamics, so a random policy is unaffected by it:
 
 ---
 
+> **The headline of this branch is §2.4, not §1.** The window/frame-stack
+> factorial there shows a 5×5 egocentric observation takes constraint-avoidance
+> from 0.397 success to 0.994 and cuts violations 23-fold, while frame stacking
+> contributes essentially nothing. A smaller observation is dramatically better,
+> for a reason: translation invariance.
+
 ## 0. The prediction, and how it was wrong
 
 `PLAN_Week2.md` §7.4 and the config headers recorded a prediction before any of
@@ -119,14 +125,42 @@ and only one of them is repaired by a short memory.
 **0.001 violations per episode** (greedy) — a policy that has essentially learned
 to never touch the constrained region while navigating on a partial view.
 
-This is much better than `RESULTS_CONSTRAINTS.md`'s `ppo_c_static`, which reaches
-0.340 success at 0.87 violations on the *same constraint*. The two differ in
-budget (2M steps and `max_steps: 64` here against 1M and 48 there) as well as in
-observation. A budget control — `configs/gridnav_c_static_long.yaml`, the
-constraint config re-run at 2M/64 — is the experiment that separates them, and
-its result belongs in `RESULTS_CONSTRAINTS.md` rather than here. **Until it
-lands, `RESULTS_CONSTRAINTS.md` §2's absolute numbers should be read as "at that
-budget", not as a ceiling for the constraint.**
+This is far better than `RESULTS_CONSTRAINTS.md`'s `ppo_c_static`, which reaches
+0.340 success at 0.87 violations on the *same constraint*. Four things differ: 2M
+steps rather than 1M, `max_steps: 64` rather than 48, a 5×5 window rather than
+the full grid, and 4 stacked frames rather than 1. A budget control and a 2×2
+separate them. Sampling policy, 500 episodes, identical constraint throughout:
+
+| observation | frame_stack | success | violations/ep | optimality |
+|---|---|---|---|---|
+| full grid | 1 | 0.397 † | 0.87 | −0.898 |
+| full grid | 4 | 0.475 | 0.85 | −0.855 |
+| **5×5 window** | **1** | **0.994** | **0.037** | **+0.914** |
+| **5×5 window** | **4** | **0.998** | **0.043** | **+0.911** |
+| random policy | — | 0.362 | 2.05 | −2.317 |
+
+† `gridnav_c_static_long`, the budget control: the constraint config re-run at
+this exact 2M/64 budget with the full-grid observation. It reaches 0.397 against
+its own random baseline of 0.362 — a *smaller* margin than the 1M/48 run's 0.340
+against 0.285. **Budget is not the limiting factor.**
+
+**The window is the whole effect.** Holding `frame_stack` fixed, going full-grid →
+window moves success by **+0.597** (fs=1) and **+0.523** (fs=4). Holding the
+observation fixed, going fs=1 → fs=4 moves it by +0.078 (full) and +0.004
+(window). Violations fall 23-fold, 0.87 → 0.037.
+
+The mechanism is translation invariance. An egocentric crop makes "there is a
+forbidden cell to my left" one input pattern meaning the same thing everywhere on
+the grid. The full-grid encoding places regions that are *resampled every
+episode* at absolute positions, so the policy must learn a position-dependent map
+instead of a local avoidance rule — and it largely does not.
+
+This is the most consequential result of the week, and it arrived from the wrong
+direction: this branch was built to measure what partial observability *costs*,
+and its largest effect is a case where a strictly smaller observation is
+enormously better. It also reframes `RESULTS_CONSTRAINTS.md`, whose numbers
+measure those constraints under an absolute-coordinate observation — the wrong
+representation for them.
 
 ---
 
