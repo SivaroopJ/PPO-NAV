@@ -1,5 +1,39 @@
 # PLAN — Week 2: constraints, sparse PointMaze, dynamic goals, partial observability
 
+> **AMENDED after execution.** The plan below is intact; every correction found
+> while running it is listed here and marked **[CORRECTION]** where it changes
+> what the plan said. Results live in `RESULTS_CONSTRAINTS.md`,
+> `RESULTS_DYNAMIC_GOAL.md`, `RESULTS_PARTIAL_OBS.md` and
+> `RESULTS_POINTMAZE_SPARSE.md`.
+>
+> 1. **[CORRECTION — §6.1, speed is not difficulty.]** The plan added
+>    `goal_move_steps` on the assumption that a faster goal is harder. It is
+>    easier, at every grid size, because a random walk has no drift. Only `flee`
+>    has drift and only `flee` is hard. The identical mechanism showed up
+>    independently for a moving *constraint* (§4.5's `moving_k1/k2/k4`).
+> 2. **[CORRECTION — §7.4's prediction was wrong.]** A 3×3 window does not
+>    collapse to random (0.813 against 0.381). Partial observability costs
+>    *optimality*, not success, and there is no boundary at w=5. Success alone
+>    would have read as a null result.
+> 3. **[CORRECTION — greedy evaluation is invalid for blocking constraints.]**
+>    The plan's protocol treated greedy as the headline and sampling as a
+>    cross-check. On every constrained config the greedy policy livelocks,
+>    repeating one (state, action) pair ~40 times in a 48-step episode, because
+>    env, bounce and argmax are all deterministic. Sampling is the headline there.
+> 4. **[ADDITION — two guards the plan did not anticipate.]** `trigger_lockout`
+>    layouts needed the same reachability check as `static` (3.5% would otherwise
+>    be sealed off by one trigger step, which is termination-with-penalty in
+>    disguise), and trigger cells needed their own observation plane — merged with
+>    dormant regions they made the task unlearnable.
+> 5. **[ADDITION — three tooling defects, all silent.]** Scripts run inside a git
+>    worktree imported another branch's `envs/` via the editable install;
+>    `eval.py` did not know about `frame_stack`; and two sweeps launched in the
+>    same second shared run directories and interleaved writes into one
+>    `episodes.csv`. All three are fixed and the first two are pinned by tests.
+> 6. **[CORRECTION — §1's budget estimate was pessimistic.]** The GridNav sweeps
+>    ran at ~7.5 min per 1M-step job rather than the estimated 12–16, so branches
+>    1, 3 and 4 completed in about 2.5 h of wall clock rather than 5.
+
 > Everything in the "verified facts" blocks was read out of the installed wheels and
 > the measured run logs on 2026-08-13, not recalled. Nothing has been changed yet.
 

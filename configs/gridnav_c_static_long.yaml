@@ -1,0 +1,40 @@
+# BUDGET CONTROL for gridnav_c_static. Identical constraint, but 2M steps and
+# max_steps 64 instead of 1M and 48.
+#
+# The partial-observability branch trains the SAME static constraint at that
+# budget (configs/gridnav_po_w5_fs4_static.yaml) and reaches 0.998 success with
+# 0.04 violations, against gridnav_c_static's 0.340 and 0.87. Either the extra
+# budget is what matters, or the window/frame-stack is -- and the difference
+# decides whether RESULTS_CONSTRAINTS.md section 2 is measuring the constraint or
+# measuring the step limit. This config isolates the budget.
+# agent back to where it came from and charges -1.0. The episode NEVER ends.
+#
+# Part of the week-2 constraint sweep (PLAN_Week2.md §4). Every config here is
+# size 8 with max_steps 48 -- the raised limit is deliberate, because
+# backtracking costs the agent time, and the CONTROL uses 48 too or the
+# comparison is confounded. Hyperparameters are gridnav_8x8.yaml's.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_c_*.yaml' --seeds 1 2 3
+exp_name: ppo_c_static_long
+env_id: GridNav-v0
+total_timesteps: 2000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 64
+  constraint:
+    kind: static
+    n_regions: 3
+    region_size: 1
+    violation: backtrack
+    backtrack_steps: 1
+    penalty: -1.0
