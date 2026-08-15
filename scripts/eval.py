@@ -25,6 +25,15 @@ import gymnasium as gym
 import numpy as np
 import tyro
 
+import sys
+
+# This repo's packages must win over the editable install, which points at
+# whichever checkout ran `make setup`. `python -m ppo.train` puts CWD on the path
+# and is unaffected, but `python scripts/eval.py` puts scripts/ there instead and
+# then falls through to site-packages -- so a script run inside a git worktree
+# silently imported ANOTHER branch's envs/.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
 from envs.grid_nav import GridNavConfig
@@ -53,6 +62,16 @@ class EvalArgs:
     """Reward substitution, mirroring Args.reward_mode. Read from the checkpoint
     for --policy checkpoint; pass explicitly for --policy random / sb3 so the
     baseline is measured on the same objective the policy optimised."""
+
+
+    config_env: str | None = None
+    """A training YAML whose env block supplies the environment settings.
+
+    A random baseline is only a baseline if it is measured on the SAME env AND
+    the same reward the policy trained on. Pointing at the training config
+    removes the chance to transcribe the settings wrongly -- and for the
+    step_cost configs it also carries reward_mode, without which the baseline
+    would be measured on a completely different objective."""
 
 
 def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) -> gym.Env:
@@ -277,8 +296,23 @@ def _explicit_env_overrides() -> dict:
     return typed
 
 
+def _apply_config_env(args: EvalArgs) -> EvalArgs:
+    """Fill env_id / env / env_kwargs / reward_mode from a training config."""
+    if not args.config_env:
+        return args
+    from ppo.config import parse_args as parse_train_args
+
+    train = parse_train_args(["--config", args.config_env])
+    args.env_id = train.env_id
+    args.env = train.env
+    args.reward_mode = train.reward_mode
+    if train.env_kwargs:
+        args.env_kwargs = dict(train.env_kwargs)
+    return args
+
+
 def main() -> None:
-    args = tyro.cli(EvalArgs)
+    args = _apply_config_env(tyro.cli(EvalArgs))
     result = evaluate(args)
     if not args.quiet:
         oracle = (

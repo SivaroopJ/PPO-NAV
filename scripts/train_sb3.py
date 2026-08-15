@@ -37,6 +37,15 @@ from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import VecNormalize
 
+import sys
+
+# This repo's packages must win over the editable install, which points at
+# whichever checkout ran `make setup`. `python -m ppo.train` puts CWD on the path
+# and is unaffected, but `python scripts/eval.py` puts scripts/ there instead and
+# then falls through to site-packages -- so a script run inside a git worktree
+# silently imported ANOTHER branch's envs/.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
 from envs.wrappers import RewardModeWrapper
