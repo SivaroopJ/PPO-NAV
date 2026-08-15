@@ -31,7 +31,7 @@ result on this branch. This implementation is sensitive to the magnitude of the
 return, which is the same lesson `RESULTS_POINTMAZE.md` §2 learned from reward
 normalisation, arriving by the opposite route.
 
-**Both UMaze tasks are solved**: 2(a) at 96% and 2(b) at 68% against a 15% random
+**Both UMaze tasks are solved**: 2(a) at 96% and 2(b) at 68% against a 22% random
 baseline (§4).
 
 ---
@@ -180,13 +180,14 @@ neither has been run — see §6.
 |---|---|---|---|---|---|
 | `ppo_pm_sparse_bonus` | 0 / +1 | **0.963** | 0.969 | 0.998 | 0.998 / 0.998 / 0.998 |
 | `ppo_pm_sparse_stepcost` | −1 / 0 | 0.678 | −139.2 | 0.998 | 0.995 / 0.998 / 0.999 |
-| random baseline | — | 0.150 | 0.150 / −277.6 | — | — |
+| random baseline | — | 0.220 | 0.220 / −265.5 | — | — |
 
 **Both tasks are solved well past random**, and the ordering from the open maze
 holds: the 0/+1 reward reaches 96% while the −1/0 reward reaches 68%. The UMaze
-random baseline (15%) is lower than the open maze's (20.5%), as expected from the
-wall, so the margins here are larger than on the open maze despite the harder
-maze.
+random baseline is 22.0% over 200 episodes — slightly *higher* than the open
+maze's 20.5%, not lower as an earlier 20-episode spot check suggested. The
+U-shape does not hurt a random walker much, because the walls stop it drifting
+away from the goal region.
 
 Task 2(a)'s defining property survives to two more decimal places: mean episodic
 return **0.9691** against mean success **0.9691**. Return is the success rate, by
@@ -207,7 +208,7 @@ Dense numbers are from `RESULTS_POINTMAZE.md` §3 (UMaze, 1M steps).
 | dense `exp(−d)` | UMaze | 27.2% (ours), 28.5% (SB3) | **no** — return rewards loitering |
 | `goal_bonus` 0/+1 | UMaze | **96.3%** | yes — return *is* the success rate |
 | `step_cost` −1/0 | UMaze | 67.8% | yes — return *is* negative time-to-goal |
-| random | UMaze | 15.0% | — |
+| random | UMaze | 22.0% | — |
 | `goal_bonus` 0/+1 | Open | 98.7% | yes |
 | `step_cost` −1/0 | Open | 62.2% | yes |
 | `step_cost` −1/300 per step | Open | **100.0%** | yes |
