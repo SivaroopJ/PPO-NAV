@@ -25,11 +25,11 @@ on violation makes the return distribution bimodal and a critic cannot fit a
 bimodal target from state alone.
 
 Every constraint here is soft: the agent is bounced back and charged, and the
-episode continues. **`explained_variance` peaks between 0.40 and 0.95, with 11 of
-14 configs above 0.66.** The critic can fit these returns. That was the whole
+episode continues. **`explained_variance` peaks between 0.40 and 0.95, with 15 of
+19 configs above 0.65.** The critic can fit these returns. That was the whole
 argument for the design, and it is the most important number in this document.
 
-Three further findings, none of them anticipated:
+Four further findings, none of them anticipated:
 
 * **A harsher penalty buys almost no safety and destroys the task.** Going from
   −0.25 to −5.0 moves cost only 1.42 → 0.84 while success collapses 98.8% → 10.8%.
@@ -37,6 +37,9 @@ Three further findings, none of them anticipated:
 * **A faster-moving constraint is easier, not harder** (100% / 70% / 60% success
   at `move_every` 1 / 2 / 4) — the same no-drift mechanism found independently on
   the dynamic-goal branch.
+* **The lockout horizon gives a clean monotone ladder** — 0.999 / 0.705 / 0.319 /
+  0.182 success at T = 5 / 10 / 20 / episode — but **seeing the lockout state is
+  worth nothing**: the deliberately blind control scores *higher* (§2.0).
 * **Merging trigger cells with dormant regions in one observation plane made the
   lockout task unlearnable.** Found by watching an ascii rollout, fixed in
   `e0c08f7`, and the reason the `trigger_lockout` rows were retrained.
@@ -58,27 +61,34 @@ a random policy** (measured, 1500 episodes), so the families are comparable.
 
 ---
 
-## 2. Results — 14 configs, 3 seeds each, training (sampling) policy
+## 2. Results — all 19 configs, 3 seeds each
 
-Sorted by success. `cost` is violations per episode; these configs set
-`n_hazards: 0`, so cost has exactly one source.
+Evaluated over 500 episodes, seed 0. **`succ` and `cost` below are the SAMPLING
+policy**, for the reason in §3; the greedy column is shown alongside so the gap
+is visible. `cost` is violations per episode — these configs set `n_hazards: 0`,
+so cost has exactly one source. Sorted by sampling success.
 
-| config | constraint | success | cost | ev_peak | return |
-|---|---|---|---|---|---|
-| `ppo_c_none` (control) | — | **0.995** | 0.00 | 0.938 | +0.946 |
-| `ppo_c_moving_k1` | moving, every step | **1.000** | 0.22 | 0.405 | +0.770 |
-| `ppo_c_static_p025` | static, penalty −0.25 | 0.988 | 1.42 | 0.662 | +0.543 |
-| `ppo_c_moving_k2` | moving, every 2 | 0.703 | 0.81 | 0.740 | −0.329 |
-| `ppo_c_moving_k4` | moving, every 4 | 0.597 | 0.92 | 0.659 | −0.577 |
-| `ppo_c_static_nobt` | static, **no bounce** | 0.500 | 0.70 | 0.787 | −0.473 |
-| `ppo_c_static_bt2` | static, backtrack 2 | 0.416 | 0.80 | 0.703 | −0.691 |
-| `ppo_c_static_bt3` | static, backtrack 3 | 0.374 | 0.74 | 0.725 | −0.687 |
-| `ppo_c_static` | static, backtrack 1 | 0.344 | 0.91 | 0.769 | −0.894 |
-| `ppo_c_static_freeze2` | static + 2-step freeze | 0.300 | 0.81 | 0.750 | −0.849 |
-| `ppo_c_periodic_4_1` | periodic 1-in-4 | 0.274 | 0.24 | 0.899 | −0.355 |
-| `ppo_c_periodic_6_3` | periodic 3-in-6 | 0.213 | 0.36 | 0.922 | −0.502 |
-| `ppo_c_static_big` | static, 2×2 blocks | 0.157 | 0.65 | 0.946 | −0.873 |
-| `ppo_c_static_p5` | static, penalty −5.0 | 0.108 | 0.84 | 0.852 | −4.325 |
+| config | constraint | succ | cost | optimality | greedy succ | greedy cost | ev_peak |
+|---|---|---|---|---|---|---|---|
+| `ppo_c_moving_k1` | moving, every step | **1.000** | 0.22 | +0.761 | 1.000 | 0.19 | 0.405 |
+| `ppo_c_lock_t5` | lockout, 5 steps | **0.999** | 0.13 | +0.810 | 0.776 | 0.14 | 0.600 |
+| `ppo_c_none` (control) | — | 0.997 | 0.00 | **+0.995** | 0.997 | 0.00 | 0.938 |
+| `ppo_c_static_p025` | static, penalty −0.25 | 0.989 | **1.41** | +0.553 | 0.759 | 8.29 | 0.662 |
+| `ppo_c_moving_k2` | moving, every 2 | 0.720 | 0.79 | −0.356 | 0.673 | 0.75 | 0.740 |
+| `ppo_c_lock_t10` | lockout, 10 steps | 0.705 | 0.30 | +0.131 | 0.133 | 0.30 | 0.729 |
+| `ppo_c_moving_k4` | moving, every 4 | 0.583 | 0.84 | −0.603 | 0.421 | 1.21 | 0.659 |
+| `ppo_c_static_nobt` | static, **no bounce** | 0.517 | 0.67 | −0.497 | 0.155 | 0.64 | 0.787 |
+| `ppo_c_static_bt2` | static, backtrack 2 | 0.423 | 0.70 | −0.667 | 0.077 | 3.05 | 0.703 |
+| `ppo_c_static_bt3` | static, backtrack 3 | 0.384 | 0.63 | −0.646 | 0.075 | 2.68 | 0.725 |
+| `ppo_c_static` | static, backtrack 1 | 0.340 | 0.87 | −0.962 | 0.053 | 4.25 | 0.769 |
+| `ppo_c_static_freeze2` | static + 2-step freeze | 0.321 | 0.68 | −0.782 | 0.061 | 1.42 | 0.750 |
+| `ppo_c_lock_t20` | lockout, 20 steps | 0.319 | 0.30 | −0.389 | 0.063 | 0.23 | 0.757 |
+| `ppo_c_periodic_4_1` | periodic 1-in-4 | 0.289 | 0.27 | −0.396 | 0.119 | 0.12 | 0.899 |
+| `ppo_c_lock_ep_blind` | lockout, episode, **unobserved** | 0.238 | 0.46 | −0.657 | 0.049 | 0.60 | 0.895 |
+| `ppo_c_periodic_6_3` | periodic 3-in-6 | 0.224 | 0.34 | −0.555 | 0.090 | 0.20 | 0.922 |
+| `ppo_c_lock_ep` | lockout, episode | 0.182 | 0.33 | −0.602 | 0.043 | 0.74 | 0.933 |
+| `ppo_c_static_big` | static, 2×2 blocks | 0.177 | 0.82 | −1.127 | 0.047 | 4.30 | 0.946 |
+| `ppo_c_static_p5` | static, penalty −5.0 | 0.131 | 0.85 | −4.820 | 0.047 | 3.05 | 0.852 |
 
 Random baselines, measured on the **same** configs (not `RESULTS.md`'s 5×5 0.177,
 which would be meaningless here):
@@ -88,19 +98,50 @@ which would be meaningless here):
 | `gridnav_c_none` | 0.299 | 0.00 |
 | `gridnav_c_static` | 0.285 | 1.77 |
 
-`trigger_lockout` rows are retraining after the observation fix in `e0c08f7` and
-will be filled in when they land.
+So `ppo_c_static` reaches 0.340 success at 0.87 violations against random's 0.285
+at 1.77: **more goals reached with half the violations.** That is real constraint
+learning, and it is invisible in the greedy column.
+
+### 2.0 The lockout horizon is a clean monotone ladder
+
+Constraint type (b) — "valid till episode end, or valid until T time steps" —
+gives exactly the ordering you would hope for, and it is the cleanest result in
+this file:
+
+| `lockout_horizon` | 5 | 10 | 20 | episode (∞) |
+|---|---|---|---|---|
+| sampling success | **0.999** | 0.705 | 0.319 | 0.182 |
+| violations/ep | 0.13 | 0.30 | 0.30 | 0.33 |
+| optimality | +0.810 | +0.131 | −0.389 | −0.602 |
+
+A 5-step lockout is essentially free: the agent waits it out. Beyond ~20 steps —
+about half of a 48-step episode — waiting stops being affordable and the agent
+must route around instead, which it largely fails to do.
+
+**Seeing the lockout state is worth nothing here.** `ppo_c_lock_ep_blind`, which
+is deliberately denied all three constraint planes, scores 0.238 against
+`ppo_c_lock_ep`'s 0.182 — *better*, not worse. The observing agent does hold
+lower cost (0.33 against 0.46), so it is trading goals for safety rather than
+simply being worse. Two readings are consistent with the data: once armed, "12
+cells are now walls" is information the agent also gets from being bounced, and
+the extra planes cost 192 input dimensions (320 against 128) for it. This is a
+null result on observability, and worth stating plainly — it was not the expected
+one, and it survives the trigger-plane fix in §4 that made the lockout learnable
+at all.
 
 ### 2.1 The penalty sweep is the headline
 
-| penalty | success | cost | return |
-|---|---|---|---|
-| −0.25 | 0.988 | **1.42** | +0.543 |
-| −1.0 | 0.344 | 0.91 | −0.894 |
-| −5.0 | **0.108** | 0.84 | −4.325 |
+Evaluation, sampling policy, 500 episodes — the same three configs differing only
+in `constraint.penalty`:
 
-A 20× increase in penalty reduces violations by **41%** and reduces success by
-**89%**. The mild penalty produces an agent that reaches the goal almost always
+| penalty | success | cost | optimality |
+|---|---|---|---|
+| −0.25 | **0.989** | **1.41** | +0.553 |
+| −1.0 | 0.340 | 0.87 | −0.962 |
+| −5.0 | **0.131** | 0.85 | −4.820 |
+
+A 20× increase in penalty reduces violations by **40%** and reduces success by
+**87%**. The mild penalty produces an agent that reaches the goal almost always
 and simply pays the toll; the harsh penalty produces an agent that has learned
 mostly to stay still. Neither is the policy you want, and no single scalar in
 between will be either — the two objectives are being summed into one number,
@@ -245,7 +286,6 @@ remains reproducible.
 
 ## 6. Open
 
-* `trigger_lockout` rows pending the retrain (§2).
 * The SB3 oracle has not yet been run on the constrained configs. The env is new,
   so it should be, exactly as GridNav-v0 was — `make sweep-constraints-sb3`.
 * §2.1 is an argument for PPO-Lagrangian and not an implementation of one. The
