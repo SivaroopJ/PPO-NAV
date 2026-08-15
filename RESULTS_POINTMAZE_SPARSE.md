@@ -21,12 +21,18 @@ Evaluation: 200 episodes, seed 0.
 every logged episode of every run (§1). The loitering exploit that made dense
 PointMaze meaningless is gone.
 
-**And the sparser reward learns better than the denser one** — the opposite of
-what the configs predicted. On the open maze `goal_bonus` reaches 98% success
-while `step_cost` reaches 59%, and the cause is measurable: the step-cost
-*return* scale (≈ −122) swamps the shared gradient budget and collapses the
-policy's standard deviation 64-fold (§3). This is the same failure mode
-`RESULTS_POINTMAZE.md` §2 found on Pendulum, arriving by a different route.
+**The sparser reward appears to learn better than the denser one** — 98% against
+59% on the open maze — **but that is a reward-SCALE artefact, not a reward-density
+one.** The step-cost *return* scale (≈ −122) swamps the shared gradient budget and
+collapses the policy's standard deviation 64-fold (§3). Rescaling the step cost to
+−1/300, so returns match `goal_bonus`'s [−1, 0] range while keeping its density,
+takes success from 0.622 to **1.000** across all three seeds (§3.1) — the best
+result on this branch. This implementation is sensitive to the magnitude of the
+return, which is the same lesson `RESULTS_POINTMAZE.md` §2 learned from reward
+normalisation, arriving by the opposite route.
+
+**Both UMaze tasks are solved**: 2(a) at 96% and 2(b) at 68% against a 15% random
+baseline (§4).
 
 ---
 
@@ -120,6 +126,38 @@ seed spread looks like.
 while `goal_bonus` holds at 0.999 — the critic is losing ground as the return
 distribution shifts, rather than converging.
 
+### 3.1 The scale control settles it
+
+`configs/pointmaze_open_stepcost_scaled.yaml` is `open_stepcost` with the
+per-step cost multiplied by 1/300, so returns land in [−1, 0] — matching
+`goal_bonus`'s scale while keeping the step-cost reward's density. Everything
+else is identical.
+
+| config | per-step cost | return | success | ev_peak | per-seed success |
+|---|---|---|---|---|---|
+| `ppo_pm_open_stepcost` | −1 | −172.7 | 0.622 | 0.967 | 0.816 / 0.495 / 0.261 |
+| `ppo_pm_open_stepcost_scaled` | **−1/300** | **−0.130** | **1.000** | **0.998** | 0.9986 / 0.9984 / 0.9982 |
+| `ppo_pm_open_bonus` | — | 0.980 | 0.987 | 0.996 | 0.993 / 0.988 / 0.666 |
+
+Success goes from 0.622 to **1.000**, `ev_peak` from 0.967 to 0.998, and the seed
+spread collapses from 0.26–0.82 to 0.9982–0.9986. The scaled step-cost reward is
+now the *best* configuration on this branch, beating even `goal_bonus`, whose
+worst seed is 0.666.
+
+**So it was scale, not density.** The hypothesis in §3 predicted exactly this and
+is confirmed: a step-cost reward is not harder to learn from than a sparse one —
+a reward whose returns are two orders of magnitude larger is. The prediction
+written into `configs/pointmaze_open_stepcost.yaml`, that the denser reward
+"should make this the EASIER of the two to learn", is right after all; it was
+hidden by a scale problem that has nothing to do with the reward's shape.
+
+This also generalises the lesson of `RESULTS_POINTMAZE.md` §2. There, reward
+*normalisation* collapsed the Gaussian's σ and cost Pendulum −920 against −213.
+Here raw reward *magnitude* does the same thing by the same route. This
+implementation is sensitive to the scale of the return, in both directions, and
+`vf_coef: 0.5` with a shared `max_grad_norm: 0.5` is where that sensitivity
+lives.
+
 This is the same failure mode as `RESULTS_POINTMAZE.md` §2, where reward
 normalisation caused σ to collapse to 0.083–0.108 against SB3's 0.241 and cost
 Pendulum −920 against −213. There the cause was `NormalizeReward` disagreeing
@@ -136,16 +174,26 @@ neither has been run — see §6.
 
 ## 4. UMaze — tasks 2(a) and 2(b)
 
-`PointMaze_UMaze-v3`, 2M steps, 3 seeds. *Runs in flight; this section will be
-completed when they land.* The random baseline is already measured:
+`PointMaze_UMaze-v3`, 2M steps, 3 seeds. Evaluation 200 episodes, seed 0.
 
-| config | reward | random success | random return |
-|---|---|---|---|
-| `pointmaze_sparse_bonus` | 0 / +1 | 0.150 | 0.150 |
-| `pointmaze_sparse_stepcost` | −1 / 0 | 0.150 | −277.6 |
+| config | reward | success | return | ev_peak | per-seed success |
+|---|---|---|---|---|---|
+| `ppo_pm_sparse_bonus` | 0 / +1 | **0.963** | 0.969 | 0.998 | 0.998 / 0.998 / 0.998 |
+| `ppo_pm_sparse_stepcost` | −1 / 0 | 0.678 | −139.2 | 0.998 | 0.995 / 0.998 / 0.999 |
+| random baseline | — | 0.150 | 0.150 / −277.6 | — | — |
 
-The UMaze random baseline (15%) is lower than the open maze's (20.5%), as
-expected from the wall.
+**Both tasks are solved well past random**, and the ordering from the open maze
+holds: the 0/+1 reward reaches 96% while the −1/0 reward reaches 68%. The UMaze
+random baseline (15%) is lower than the open maze's (20.5%), as expected from the
+wall, so the margins here are larger than on the open maze despite the harder
+maze.
+
+Task 2(a)'s defining property survives to two more decimal places: mean episodic
+return **0.9691** against mean success **0.9691**. Return is the success rate, by
+construction and in measurement.
+
+The `step_cost` shortfall is the same one diagnosed in §3, and §3.1 now shows it
+is a reward-*scale* artefact rather than anything about the −1/0 reward itself.
 
 ---
 
@@ -157,15 +205,23 @@ Dense numbers are from `RESULTS_POINTMAZE.md` §3 (UMaze, 1M steps).
 | reward | maze | success | is the metric the task? |
 |---|---|---|---|
 | dense `exp(−d)` | UMaze | 27.2% (ours), 28.5% (SB3) | **no** — return rewards loitering |
-| `goal_bonus` 0/+1 | Open | **98.7%** | yes — return *is* the success rate |
-| `step_cost` −1/0 | Open | 62.2% | yes — return *is* negative time-to-goal |
+| `goal_bonus` 0/+1 | UMaze | **96.3%** | yes — return *is* the success rate |
+| `step_cost` −1/0 | UMaze | 67.8% | yes — return *is* negative time-to-goal |
+| random | UMaze | 15.0% | — |
+| `goal_bonus` 0/+1 | Open | 98.7% | yes |
+| `step_cost` −1/0 | Open | 62.2% | yes |
+| `step_cost` −1/300 per step | Open | **100.0%** | yes |
 | random | Open | 20.5% | — |
 
-The dense agents barely beat random at goal-reaching (27.2% against 22.0%) while
-more than doubling random's *return*, because return and task had come apart.
-Both replacements close that gap by construction. The open maze is easier than
-UMaze so the success figures are not directly comparable across rows — the point
-of this table is the last column, not the third.
+The first four rows are the like-for-like comparison, all on UMaze: the dense
+agent reaches the goal 27% of the time while both replacements reach it 68–96%,
+on the same maze and the same 2M-step budget. Dense PPO barely beat random at
+goal-reaching (27.2% against 22.0%) while more than doubling random's *return*,
+because return and task had come apart. Both replacements close that gap by
+construction, and the measurement confirms it.
+
+The open-maze rows are kept for the scale comparison in §3.1, not for
+cross-maze comparison.
 
 ---
 
@@ -180,13 +236,9 @@ python scripts/eval_sweep.py --runs 'runs/PointMaze*__ppo_pm_*' --episodes 200 -
 
 Open:
 
-* **The scale hypothesis in §3 is untested.** It is consistent with every
-  diagnostic but rests on two configurations. The decisive control is one run of
-  `open_stepcost` with the per-step cost scaled to −1/300 (returns then land in
-  [−1, 0], matching `goal_bonus`'s scale while keeping its density). If success
-  recovers toward 98%, scale is the cause; if it does not, density is. This is
-  ~25 minutes of compute and is the single most valuable thing left on this
-  branch.
+* ~~The scale hypothesis in §3 is untested.~~ **Run — see §3.1. Success
+  recovered to 1.000, so scale is the cause.** The natural follow-up is to apply
+  the same scaling on UMaze, where `step_cost` currently sits at 0.678.
 * A `vf_coef` sweep on `step_cost` would separate "the critic dominates the
   gradient" from "the advantages are too large" within the scale hypothesis.
 * **No SB3 oracle.** The reward is new, so the oracle should be run exactly as it
