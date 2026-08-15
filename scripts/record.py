@@ -28,6 +28,15 @@ import gymnasium as gym
 import numpy as np
 import tyro
 
+# This repo's packages must win over the editable install, which points at
+# whichever checkout ran `make setup`. `python -m ppo.train` puts CWD on the path
+# and is unaffected, but `python scripts/eval.py` puts scripts/ there instead and
+# then falls through to site-packages -- so a script run inside a git worktree
+# silently imported ANOTHER branch's envs/. That surfaced as
+# "GridNavConfig.__init__() got an unexpected keyword argument 'goal_move_mode'"
+# and failed every evaluation on two branches at once.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
 from envs.grid_nav import ACTION_NAMES, GridNavConfig

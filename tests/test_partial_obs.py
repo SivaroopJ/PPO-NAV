@@ -355,3 +355,33 @@ def test_windowed_env_trains_end_to_end():
     args.env.obs_window = 5
     run_dir = train(args.finalize())
     assert (run_dir / "episodes.csv").exists()
+
+
+def test_eval_rebuilds_the_frame_stack_from_the_checkpoint():
+    """Evaluation must reconstruct the exact observation training used.
+
+    `scripts/eval.py` builds a single non-vectorised env and so does not go
+    through `make_env`; it therefore has to apply FrameStackObservation itself
+    from the checkpoint's `frame_stack`. Without it every fs4 checkpoint failed
+    to load with a shape mismatch -- which was the *good* failure. The bad one
+    would have been an input of the same width carrying different content.
+    """
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    from eval import EvalArgs, _build_env
+
+    args = EvalArgs(env_id="GridNav-v0", frame_stack=4)
+    args.env.size = 8
+    args.env.obs_window = 5
+    env = _build_env(args, {"size": 8, "obs_window": 5, "max_steps": 64})
+    assert env.observation_space.shape == (2 * 5 * 5 * 4,)
+    obs, _ = env.reset(seed=0)
+    assert obs.shape == env.observation_space.shape
+    env.close()
+
+    args.frame_stack = 1
+    env = _build_env(args, {"size": 8, "obs_window": 5, "max_steps": 64})
+    assert env.observation_space.shape == (2 * 5 * 5,)
+    env.close()

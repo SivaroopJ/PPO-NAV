@@ -85,6 +85,16 @@ def peak_explained_variance(run: Path) -> float:
     return best if np.isfinite(best) else float("nan")
 
 
+def is_complete(run: Path) -> bool:
+    """Has training finished? A run dir exists from the first iteration onward.
+
+    Without this check a summary silently mixes half-trained runs into the seed
+    mean and reports them as if they were finished -- which looks exactly like a
+    real result. `model.pt` (ours) / `model.zip` (SB3) is written once, at the end.
+    """
+    return (run / "model.pt").exists() or (run / "model.zip").exists()
+
+
 def summarize_run(run: Path) -> dict | None:
     if not (run / "config.yaml").exists():
         return None
@@ -114,15 +124,20 @@ def summarize_run(run: Path) -> dict | None:
     row["ev_peak"] = peak_explained_variance(run)
     row["episodes"] = n_episodes
 
-    for name in ("eval.json", "eval_greedy.json"):
+    # Both policies, always. On any config with a blocking constraint the greedy
+    # policy livelocks -- it repeats one (state, action) pair ~40 times in a
+    # 48-step episode, because env, bounce and argmax are all deterministic -- so
+    # the sampling numbers are the meaningful ones. Reporting only one of the two
+    # would be reporting the wrong one half the time. See RESULTS_CONSTRAINTS.md §3.
+    for prefix, name in (("g", "eval.json"), ("s", "eval_sampling.json")):
         path = run / name
-        if path.exists():
-            ev = json.loads(path.read_text())
-            row["eval_return"] = ev.get("mean_return")
-            row["eval_success"] = ev.get("success_rate")
-            row["eval_cost"] = ev.get("mean_cost")
-            row["optimality"] = ev.get("optimality_ratio")
-            break
+        if not path.exists():
+            continue
+        ev = json.loads(path.read_text())
+        row[f"{prefix}_return"] = ev.get("mean_return")
+        row[f"{prefix}_success"] = ev.get("success_rate")
+        row[f"{prefix}_cost"] = ev.get("mean_cost")
+        row[f"{prefix}_opt"] = ev.get("optimality_ratio")
     return row
 
 
@@ -142,6 +157,8 @@ def main(argv=None) -> int:
     p.add_argument("--csv", default="", help="also write a CSV here")
     p.add_argument("--title", default="Sweep summary")
     p.add_argument("--group", action="store_true", help="also print a per-config mean over seeds")
+    p.add_argument("--include-running", action="store_true",
+                   help="include runs that have not finished training (default: skip them)")
     args = p.parse_args(argv)
 
     run_dirs: list[Path] = []
@@ -153,9 +170,22 @@ def main(argv=None) -> int:
     if not run_dirs:
         raise SystemExit("no runs found; pass --manifest or --runs")
 
-    rows = [r for r in (summarize_run(Path(d)) for d in dict.fromkeys(run_dirs)) if r]
+    run_dirs = list(dict.fromkeys(run_dirs))
+    if not args.include_running:
+        running = [d for d in run_dirs if not is_complete(Path(d))]
+        if running:
+            print(
+                f"skipping {len(running)} run(s) still training "
+                f"(no model.pt yet); pass --include-running to include them:",
+                file=sys.stderr,
+            )
+            for d in running[:8]:
+                print(f"  {Path(d).name}", file=sys.stderr)
+        run_dirs = [d for d in run_dirs if is_complete(Path(d))]
+
+    rows = [r for r in (summarize_run(Path(d)) for d in run_dirs) if r]
     if not rows:
-        raise SystemExit("no run directory contained a config.yaml")
+        raise SystemExit("no completed run directory matched")
 
     # Drop config columns that are None or constant across the whole sweep --
     # a table of twenty identical columns hides the two that vary.
@@ -169,7 +199,11 @@ def main(argv=None) -> int:
         ["config", "seed"]
         + varying
         + ["return", "success", "cost", "ev_peak", "episodes"]
-        + [c for c in ("eval_return", "eval_success", "eval_cost", "optimality") if any(c in r for r in rows)]
+        + [
+            c
+            for c in ("g_success", "g_cost", "g_opt", "s_success", "s_cost", "s_opt")
+            if any(c in r for r in rows)
+        ]
     )
     rows.sort(key=lambda r: (str(r["config"]), r["seed"]))
 
@@ -181,7 +215,7 @@ def main(argv=None) -> int:
 
     if args.group:
         lines += ["", "## Mean over seeds", ""]
-        metrics = ["return", "success", "cost", "ev_peak", "eval_return", "eval_success", "eval_cost", "optimality"]
+        metrics = ["return", "success", "cost", "ev_peak", "g_success", "g_cost", "g_opt", "s_success", "s_cost", "s_opt"]
         metrics = [m for m in metrics if any(m in r for r in rows)]
         head = ["config", "n"] + varying + metrics
         lines.append("| " + " | ".join(head) + " |")

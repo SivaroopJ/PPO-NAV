@@ -25,6 +25,17 @@ import gymnasium as gym
 import numpy as np
 import tyro
 
+import sys
+
+# This repo's packages must win over the editable install, which points at
+# whichever checkout ran `make setup`. `python -m ppo.train` puts CWD on the path
+# and is unaffected, but `python scripts/eval.py` puts scripts/ there instead and
+# then falls through to site-packages -- so a script run inside a git worktree
+# silently imported ANOTHER branch's envs/. That surfaced as
+# "GridNavConfig.__init__() got an unexpected keyword argument 'goal_move_mode'"
+# and failed every evaluation on two branches at once.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
 from envs.grid_nav import GridNavConfig
@@ -48,6 +59,13 @@ class EvalArgs:
     """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
     Taken from the checkpoint for --policy checkpoint; pass explicitly for
     --policy random / sb3 so the baseline matches the trained setting."""
+    frame_stack: int = 1
+    """Mirrors Args.frame_stack. Read from the checkpoint for --policy checkpoint.
+
+    Evaluation MUST rebuild the same observation the policy trained on. Without
+    this a frame-stacked checkpoint fails to load outright (shape mismatch),
+    which is the good outcome -- the bad one would have been a silently different
+    input of the same width."""
     config_env: str | None = None
     """A training YAML whose env block supplies the environment settings.
 
@@ -67,7 +85,12 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
         if args.env_id.startswith("GridNav")
         else coerce_env_kwargs(dict(env_kwargs or {}))
     )
-    return adapt_observations(gym.make(args.env_id, **kwargs))
+    env = adapt_observations(gym.make(args.env_id, **kwargs))
+    # Same order and same wrappers as ppo/utils.py::make_env.
+    if args.frame_stack > 1:
+        env = gym.wrappers.FrameStackObservation(env, stack_size=args.frame_stack)
+        env = gym.wrappers.FlattenObservation(env)
+    return env
 
 
 def _checkpoint_obs_rms(ckpt: dict) -> dict | None:
@@ -126,6 +149,7 @@ def evaluate(args: EvalArgs) -> dict:
             env_cfg = {**saved.get("env", {}), **_explicit_env_overrides()}
         env_kwargs = saved.get("env_kwargs", {}) or {}
         args.env_id = saved.get("env_id", args.env_id)
+        args.frame_stack = int(saved.get("frame_stack", 1))
         env = _build_env(args, env_cfg, env_kwargs)
 
         continuous = isinstance(env.action_space, gym.spaces.Box)
@@ -280,6 +304,7 @@ def _apply_config_env(args: EvalArgs) -> EvalArgs:
     train = parse_train_args(["--config", args.config_env])
     args.env_id = train.env_id
     args.env = train.env
+    args.frame_stack = train.frame_stack
     if train.env_kwargs:
         args.env_kwargs = dict(train.env_kwargs)
     return args
