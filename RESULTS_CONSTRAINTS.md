@@ -32,7 +32,7 @@ argument for the design, and it is the most important number in this document.
 Four further findings, none of them anticipated:
 
 * **A harsher penalty buys almost no safety and destroys the task.** Going from
-  −0.25 to −5.0 moves cost only 1.42 → 0.84 while success collapses 98.8% → 10.8%.
+  −0.25 to −5.0 moves cost only 1.41 → 0.85 while success collapses 98.9% → 13.1%.
   This is the argument for constrained RL over reward shaping, in miniature.
 * **A faster-moving constraint is easier, not harder** (100% / 70% / 60% success
   at `move_every` 1 / 2 / 4) — the same no-drift mechanism found independently on
