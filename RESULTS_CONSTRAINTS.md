@@ -42,8 +42,10 @@ Five further findings, none of them anticipated:
   worth nothing**: the deliberately blind control scores *higher* (§2.0).
 * **The absolute numbers are observation-limited, not budget-limited.** Doubling
   the budget moves success 0.340 → 0.397 while the random baseline moves 0.285 →
-  0.362, so the margin *shrinks*; the same constraint under a 5×5 egocentric
-  window reaches 0.998 (§2.05).
+  0.362, so the margin *shrinks*. The same constraint under a 5×5 **egocentric**
+  window reaches **0.994 with 23× fewer violations** — and the 2×2 shows it is the
+  window, not the frame stacking (§2.05). This is the most consequential finding
+  of the week and it reframes the rest of this file.
 * **Merging trigger cells with dormant regions in one observation plane made the
   lockout task unlearnable.** Found by watching an ascii rollout, fixed in
   `e0c08f7`, and the reason the `trigger_lockout` rows were retrained.
@@ -153,19 +155,34 @@ Success rises from 0.340 to 0.397, but so does the random baseline, from 0.285 t
 0.362 — a longer episode gives a random walker more chances too. Measured against
 its own baseline the longer run is *worse*: a margin of +0.035 against +0.055.
 
-**So budget is not the limiting factor, and by elimination the observation is.**
-An egocentric window is translation-invariant — "is there a forbidden cell to my
-left" is the same input pattern everywhere on the grid — whereas the full-grid
-encoding puts the regions at absolute positions that are resampled every episode,
-so the policy has to learn a position-dependent map instead of a local rule. The
-2×2 that separates the window from the frame stacking is running as
-`gridnav_po_full_fs4_static` and `gridnav_po_w5_fs1_static`; see
-`RESULTS_PARTIAL_OBS.md` §2.4.
+**So budget is not the limiting factor.** The 2×2 that separates the remaining
+two variables has now run (`RESULTS_PARTIAL_OBS.md` §2.4), on this identical
+constraint, sampling policy, 500 episodes:
 
-This does not change any comparison *within* this file — every config here shares
-the full-grid observation, so the ranking stands — but it does mean the absolute
-numbers measure "this constraint under an absolute-coordinate observation", not
-"this constraint".
+| observation | frame_stack | success | violations/ep |
+|---|---|---|---|
+| full grid | 1 | 0.397 | 0.87 |
+| full grid | 4 | 0.475 | 0.85 |
+| **5×5 egocentric window** | **1** | **0.994** | **0.037** |
+| **5×5 egocentric window** | **4** | **0.998** | **0.043** |
+
+**The observation is the entire effect, and it is the window rather than the
+memory.** Holding `frame_stack` fixed, the window is worth +0.597 and +0.523 of
+success; holding the observation fixed, frame stacking is worth +0.078 and
++0.004. Violations fall 23-fold.
+
+The mechanism is translation invariance. An egocentric crop makes "there is a
+forbidden cell to my left" one input pattern that means the same thing everywhere
+on the grid. The full-grid encoding places regions that are **resampled every
+episode** at absolute positions, so the policy must learn a position-dependent map
+rather than a local avoidance rule.
+
+That is a statement about the *representation*, not about soft constraints. Every
+config in this file shares the full-grid observation, so the ranking within the
+table stands — but the absolute numbers measure these constraints under an
+absolute-coordinate encoding that is the wrong one for them. **A rerun of this
+whole sweep under `obs_window: 5` is the single most valuable follow-up on this
+branch**, and on the evidence above most of these configs are learnable.
 
 ### 2.1 The penalty sweep is the headline
 
