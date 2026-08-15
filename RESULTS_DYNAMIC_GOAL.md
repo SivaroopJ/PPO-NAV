@@ -172,9 +172,35 @@ hand-run evaluations. Legal because observation dimension is fixed within a grid
 size; the script refuses `--axis env.size` outright, because a checkpoint cannot
 load across sizes at all (`RESULTS.md` §6).
 
-```bash
-make transfer-dynamic-goal
-```
+300 episodes, greedy, seed 0. Rows are the speed a policy was **trained** at,
+columns the speed it is **evaluated** at. Cells are `optimality_ratio`.
+
+| trained at ↓ / evaluated at → | k=0 (static) | k=3 | k=2 | k=1 |
+|---|---|---|---|---|
+| `ppo_dg_static` | **+1.000** | +0.998 | +0.998 | +0.311 |
+| `ppo_dg_rw_k3` | +1.000 | +0.998 | +0.998 | +0.311 |
+| `ppo_dg_rw_k2` | +1.000 | +0.998 | +0.998 | +0.311 |
+| `ppo_dg_rw_k1` | +0.494 | +0.981 | +0.980 | **+0.979** |
+
+This reproduces `RESULTS.md` §3 — flat down to k=2, a cliff at k=1 — and answers
+the direction it did not test. **The k=1-trained policy transfers *up* to every
+slower speed at ≥0.98, but scores only 0.494 on a static goal**, against a random
+baseline of 0.261 there. Training on the hardest setting does not dominate: it
+buys robustness to motion and gives up optimality when there is none. Neither
+policy generalises to the other's regime, so "train on the hardest variant" is
+not the free lunch it is often assumed to be.
+
+> **On the three identical rows.** `static`, `rw_k3` and `rw_k2` agree to four
+> decimal places in every column, which is also exactly what a broken evaluation
+> harness looks like, so it was checked rather than assumed. They are genuinely
+> different networks: the weights differ by up to 0.41, their greedy actions
+> disagree on 15% of visited states, and on **147 of 300 episodes they take
+> completely different action sequences**. They score identically because the
+> *outcome* is set by the initial geometry and the seeded goal walk rather than
+> by the policy — every failed episode returns exactly −0.40 (40 steps × −0.01),
+> and the successful ones are caught at the same step counts. The metric is
+> saturated at k≥2 and degenerate at k=1; it is the trajectories, not the scores,
+> that show the policies differ.
 
 ---
 
@@ -197,7 +223,15 @@ make summarize-dynamic-goal
   for a single equal-speed pursuer. The honest follow-up is not more training but
   a slower evader (`goal_move_every: 2` is already solved at 0.989) or a larger
   `max_steps`, to establish where the boundary actually is.
-* Task 3(a)'s numbers inherit `RESULTS_CONSTRAINTS.md`'s 1M-step / 48-step
-  budget. The budget control running there (`gridnav_c_static_long`) applies to
-  these rows too — if the constraint configs are budget-limited rather than
-  difficulty-limited, so is every row of §2.
+* Task 3(a)'s numbers inherit the constraint branch's 1M-step / 48-step budget,
+  and nothing here separates "budget-limited" from "difficulty-limited". A single
+  longer run of `gridnav_dgc_static_k2` would settle it and has not been done.
+* The transfer matrix covers only the random-walk family. The more interesting
+  question — does a policy trained against a *deterministic patrol* handle a
+  random walk, or has it learned to exploit the pattern? — is a few minutes of
+  evaluation away and is not answered here.
+* On `dgc_static_k2` PPO reaches exactly the random policy's success rate (0.328)
+  while more than halving its violations (0.72 against 1.65). It has learned
+  where not to go and not how to get where it is going. That decomposition is
+  only visible because cost is logged separately from reward, and it is precisely
+  the regime PPO-Lagrangian exists for.
