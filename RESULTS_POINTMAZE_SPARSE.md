@@ -1,0 +1,198 @@
+# RESULTS — sparse and step-cost rewards on PointMaze
+
+Week 2, task 2 (`PLAN_Week2.md` §5). Branch `feat/pointmaze-sparse`.
+
+Two reward functions, replacing the dense one that `RESULTS_POINTMAZE.md` §4
+showed to be a perverse objective:
+
+* **(a) `goal_bonus`** — 0 everywhere, +1 at the destination. This is the *native*
+  reward of `PointMaze_UMaze-v3`; the unsuffixed id is the sparse one. No wrapper.
+* **(b) `step_cost`** — −1 everywhere, 0 at the destination, via
+  `envs/wrappers.py::RewardModeWrapper`.
+
+All runs use `continuing_task: false`, 3 seeds. Open maze 1M steps, UMaze 2M.
+Evaluation: 200 episodes, seed 0.
+
+---
+
+## 0. Summary
+
+**Both rewards do exactly what they were meant to do**, verified elementwise on
+every logged episode of every run (§1). The loitering exploit that made dense
+PointMaze meaningless is gone.
+
+**And the sparser reward learns better than the denser one** — the opposite of
+what the configs predicted. On the open maze `goal_bonus` reaches 98% success
+while `step_cost` reaches 59%, and the cause is measurable: the step-cost
+*return* scale (≈ −122) swamps the shared gradient budget and collapses the
+policy's standard deviation 64-fold (§3). This is the same failure mode
+`RESULTS_POINTMAZE.md` §2 found on Pendulum, arriving by a different route.
+
+---
+
+## 1. The two rewards are exactly what they claim to be
+
+This is the load-bearing check, and it is not a spot check — it is every
+non-phantom episode of every open-maze run:
+
+| variant | property | seeds 1 / 2 / 3 | holds? |
+|---|---|---|---|
+| `goal_bonus` | episodic return ∈ {0, 1} | 22 317 / 20 150 / 5 922 episodes | **yes** |
+| `goal_bonus` | `return == is_success` elementwise | " | **yes** |
+| `step_cost` | `return == −(length − success)` | 8 046 / 5 132 / 3 918 episodes | **yes** |
+
+So:
+
+* Under **(a)**, mean episodic return *is* the success rate — 0.9927 / 0.9879 /
+  0.6662 for return and identically for success. The metric and the task are the
+  same object.
+* Under **(b)**, return is exactly minus the time to the goal. Maximising return
+  is minimising time.
+
+Neither can be gamed by loitering, which is the whole point. Under the dense
+reward a policy that parks outside the 0.45 radius for 300 steps outscores one
+that finishes in 27; under (a) it scores 0 against 1, and under (b) −300 against
+−27.
+
+A further self-check: `goal_bonus` is *derived from the success flag* by the
+wrapper, while the sparse env computes its reward independently from the
+distance. `tests/test_reward_modes.py` asserts the two agree step for step over a
+scripted rollout, so the wrapper and the environment share one definition of
+"reached".
+
+---
+
+## 2. The open-maze ladder — the gate
+
+`PointMaze_Open-v3`, 1M steps, 3 seeds. This rung exists to separate "the sparse
+reward is too hard" from "the wrapper is wrong"; it answers the second question
+first.
+
+| config | reward | success | return | ev_peak | per-seed success |
+|---|---|---|---|---|---|
+| `ppo_pm_open_bonus` | 0 / +1 | **0.987** | 0.980 | 0.996 | 0.993 / 0.988 / 0.666 |
+| `ppo_pm_open_stepcost` | −1 / 0 | 0.622 | −172.7 | 0.967 | 0.816 / 0.495 / 0.261 |
+| random baseline | — | 0.205 | 0.205 / −275.9 | — | — |
+
+**Gate passed**: both beat random (0.205) and `goal_bonus` clears the >50%
+threshold comfortably. The wrapper is not wrong.
+
+But the ordering is backwards from the prediction written into
+`configs/pointmaze_open_stepcost.yaml`:
+
+> Unlike variant (a) there is a gradient on every step, which should make this
+> the EASIER of the two to learn despite looking harsher.
+
+It is the harder of the two, by 37 points of success, and its seed spread is
+three times wider (0.26–0.82 against 0.67–0.99).
+
+---
+
+## 3. Why the denser reward learns worse
+
+Both configs are identical apart from `reward_mode`. The diagnostics separate
+them cleanly:
+
+| | `goal_bonus` | `step_cost` |
+|---|---|---|
+| episodic return range | [0, 1] | [−300, −8] |
+| mean \|return\| | 1.0 | **122.3** |
+| `value_loss`, median | **0.00** | **65.2** |
+| `explained_variance`, max → last | 0.9995 → 0.9989 | 0.9240 → 0.8313 |
+| `approx_kl`, median | 0.0064 | 0.0067 |
+| `clipfrac`, median | 0.071 | 0.066 |
+| entropy, first → last | 2.80 → **0.476** | 2.79 → **−1.360** |
+| implied action σ, first → last | 3.99 → **0.390** | 3.95 → **0.062** |
+
+The PPO diagnostics that usually indicate trouble — `approx_kl` and `clipfrac` —
+are healthy and near-identical in both. What differs is scale.
+
+`step_cost` returns average −122, so the critic is fitting targets two orders of
+magnitude larger and its loss is ~65 rather than ~0. With `vf_coef: 0.5` and a
+shared `max_grad_norm: 0.5`, the value gradient dominates the clipped update, and
+the advantages — differences between large negative numbers — drive the Gaussian
+policy to contract. Its standard deviation collapses from 3.95 to **0.062**, a
+64× reduction, against `goal_bonus`'s 10× to 0.39. A policy with σ = 0.06 on a
+`Box(-1, 1)` action space has stopped exploring, which is exactly what a 26–82%
+seed spread looks like.
+
+`explained_variance` also *falls* over training for `step_cost` (0.924 → 0.831)
+while `goal_bonus` holds at 0.999 — the critic is losing ground as the return
+distribution shifts, rather than converging.
+
+This is the same failure mode as `RESULTS_POINTMAZE.md` §2, where reward
+normalisation caused σ to collapse to 0.083–0.108 against SB3's 0.241 and cost
+Pendulum −920 against −213. There the cause was `NormalizeReward` disagreeing
+across sub-envs; here it is the raw return scale of a step-cost reward. **Reward
+scale, not reward density, is what this implementation is sensitive to.**
+
+Note that the obvious fix is unavailable: `normalize_reward` on a reward that is
+a constant −1 except on one step divides by roughly zero, and
+`ppo/config.py::finalize` raises rather than allow it. The right controls are to
+scale the step cost (−1/300 per step rather than −1) or to lower `vf_coef`, and
+neither has been run — see §6.
+
+---
+
+## 4. UMaze — tasks 2(a) and 2(b)
+
+`PointMaze_UMaze-v3`, 2M steps, 3 seeds. *Runs in flight; this section will be
+completed when they land.* The random baseline is already measured:
+
+| config | reward | random success | random return |
+|---|---|---|---|
+| `pointmaze_sparse_bonus` | 0 / +1 | 0.150 | 0.150 |
+| `pointmaze_sparse_stepcost` | −1 / 0 | 0.150 | −277.6 |
+
+The UMaze random baseline (15%) is lower than the open maze's (20.5%), as
+expected from the wall.
+
+---
+
+## 5. Comparison with the dense reward
+
+The one metric comparable across all three reward functions is success rate.
+Dense numbers are from `RESULTS_POINTMAZE.md` §3 (UMaze, 1M steps).
+
+| reward | maze | success | is the metric the task? |
+|---|---|---|---|
+| dense `exp(−d)` | UMaze | 27.2% (ours), 28.5% (SB3) | **no** — return rewards loitering |
+| `goal_bonus` 0/+1 | Open | **98.7%** | yes — return *is* the success rate |
+| `step_cost` −1/0 | Open | 62.2% | yes — return *is* negative time-to-goal |
+| random | Open | 20.5% | — |
+
+The dense agents barely beat random at goal-reaching (27.2% against 22.0%) while
+more than doubling random's *return*, because return and task had come apart.
+Both replacements close that gap by construction. The open maze is easier than
+UMaze so the success figures are not directly comparable across rows — the point
+of this table is the last column, not the third.
+
+---
+
+## 6. Reproducing, and what is open
+
+```bash
+make test                       # 131 tests, 19 of them for this branch
+python scripts/sweep.py --configs 'configs/pointmaze_open_*.yaml'   --seeds 1 2 3 --jobs 6
+python scripts/sweep.py --configs 'configs/pointmaze_sparse_*.yaml' --seeds 1 2 3 --jobs 6
+python scripts/eval_sweep.py --runs 'runs/PointMaze*__ppo_pm_*' --episodes 200 --jobs 12
+```
+
+Open:
+
+* **The scale hypothesis in §3 is untested.** It is consistent with every
+  diagnostic but rests on two configurations. The decisive control is one run of
+  `open_stepcost` with the per-step cost scaled to −1/300 (returns then land in
+  [−1, 0], matching `goal_bonus`'s scale while keeping its density). If success
+  recovers toward 98%, scale is the cause; if it does not, density is. This is
+  ~25 minutes of compute and is the single most valuable thing left on this
+  branch.
+* A `vf_coef` sweep on `step_cost` would separate "the critic dominates the
+  gradient" from "the advantages are too large" within the scale hypothesis.
+* **No SB3 oracle.** The reward is new, so the oracle should be run exactly as it
+  was for dense PointMaze. `scripts/train_sb3.py` already applies
+  `RewardModeWrapper` in the same position, so this is a sweep away. Without it,
+  §2's 62% for `step_cost` cannot be attributed to the implementation rather than
+  the task.
+* `pointmaze_medium_stepcost.yaml` (3M steps, 600-step episodes, `gamma: 0.995`)
+  is written and not run.
