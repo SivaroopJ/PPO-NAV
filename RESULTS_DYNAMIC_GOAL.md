@@ -143,6 +143,16 @@ For reference, the same constraints with a **static** goal
 (`RESULTS_CONSTRAINTS.md` §2): `static` 0.340, `moving_k2` 0.720,
 `periodic_6_3` 0.224.
 
+**On success alone, `dgc_static_k2` does not beat random.** Measured on that
+exact config over 2000 episodes, a random policy scores 0.328 success — the same
+0.328 the trained policy reaches. The policy is not useless there: it halves the
+violations (0.716 against 1.653) and improves optimality (−0.818 against −1.818),
+so it is reaching the goal as often while breaking the constraint half as much.
+But the honest statement is that under this observation encoding, a constrained
+moving-goal task at 1M steps yields a policy whose *goal-reaching* is
+indistinguishable from chance. §2.05 of `RESULTS_CONSTRAINTS.md` gives the
+reason — the full-grid absolute-coordinate encoding — and the fix.
+
 **The constraint sets the difficulty; the goal motion barely adds to it.**
 Compare like for like:
 
