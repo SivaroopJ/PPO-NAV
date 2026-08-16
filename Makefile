@@ -21,7 +21,8 @@ export NUMEXPR_NUM_THREADS  = $(THREADS)
 export CUDA_VISIBLE_DEVICES =
 export PYTHONHASHSEED       = 0
 
-.PHONY: help setup test test-env test-ppo ref ref-fast check-ref cartpole gridnav sb3 baseline plot plot-sb3 record sheet watch tb clean
+.PHONY: help setup test test-env test-ppo ref ref-fast check-ref cartpole gridnav sb3 baseline plot plot-sb3 record sheet watch tb clean \
+        reeval-constraints sweep-cs sweep-cb sweep-cu sweep-csu sweep-ct baseline-static eval-static summarize-static
 
 help: ## show this help
 	@grep -hE '^[a-z][a-z0-9-]*:.*?##' $(MAKEFILE_LIST) | sed -e 's/:.*##/\t/' | expand -t22
@@ -122,6 +123,66 @@ summarize-constraints: ## the cross-config table -> RESULTS_CONSTRAINTS.md
 	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' --group \
 	    --title 'Week 2, task 1: soft constraints on GridNav 8x8' \
 	    --out RESULTS_CONSTRAINTS_table.md --csv runs/constraints_summary.csv
+
+# --- static soft constraints, full observability (PLAN_MASTER_WEEK2.md) ------
+# The live objective: lift the NON-TEMPORAL constraint family while the
+# observation stays the full 8x8 grid -- 192 inputs, byte for byte the encoding
+# week 2 used. No window, no cropping, no hand-computed features.
+#
+# Three arms, each changing exactly ONE thing against gridnav_c_<name>.yaml, so
+# their effects stay attributable:
+#   cs = BFS potential shaping         (Stage 2a)   family mean 0.414 -> 0.915
+#   cb = count-based exploration bonus (Stage 3)    0.414 -> 0.391, a null
+#   cu = success-triggered curriculum  (Stage 4)    0.414 -> 0.853
+# then ONE combination, run only after the singles were measured:
+#   csu = cs + cu, no count bonus (it measured as a null and a regression on
+#         static_nobt, so folding it in would add noise and nothing else)
+# Nine configs each: the 8 static-family configs plus a control. Compare against
+# the existing runs/GridNav-v0__ppo_c_* -- those are NOT retrained.
+#
+# `csu` has no `none` control: the curriculum ramps a constraint knob, and
+# kind: none has no constraint to ramp (ppo/config.py rejects it). The
+# do-no-harm check for shaping on an unconstrained task is cs_none.
+#
+# `reeval-constraints` comes first and needs no training: Stage 0 fixed the
+# optimality oracle that everything else is judged by.
+#
+# ct_* (Stage 2b, the time-indexed potential) targets the TEMPORAL families and
+# is out of scope here; its target is kept because the configs are valid.
+
+reeval-constraints: ## Stage 0: re-evaluate the 19 week-2 configs with the BFS oracle
+	$(PY) scripts/eval_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' --episodes 500 --seed 0
+
+sweep-cs: ## Stage 2a: BFS potential shaping, 9 configs x 3 seeds (~50 min)
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_cs_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+sweep-cb: ## Stage 3: count bonus, 9 configs x 3 seeds (~50 min)
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_cb_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+sweep-cu: ## Stage 4: success-triggered curriculum, 9 configs x 3 seeds (~50 min)
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_cu_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+sweep-csu: ## Stages 2a+4 COMBINED: shaping + curriculum, 9 configs x 3 seeds (~50 min)
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_csu_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+sweep-ct: ## Stage 2b: time-indexed potential -- TEMPORAL families, out of current scope
+	$(PY) scripts/sweep.py --configs 'configs/gridnav_ct_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
+
+baseline-static: ## a config-matched random baseline for every static-arm config
+	@for c in configs/gridnav_c[sbu]*_*.yaml; do \
+	    n=$$(basename $$c .yaml); \
+	    echo "== $$n"; \
+	    $(PY) scripts/eval.py --policy random --config-env $$c --episodes 2000 --seed 0 \
+	        --out-json runs/random_$$n.json --quiet || exit 1; \
+	done
+
+eval-static: ## greedy AND sampling eval of every static-arm run
+	$(PY) scripts/eval_sweep.py --runs 'runs/GridNav-v0__ppo_c[sbu]*_*' --episodes 500 --seed 0
+
+summarize-static: ## week 2 baseline + all three arms, one table
+	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' 'runs/GridNav-v0__ppo_c[sbu]*_*' --group \
+	    --title 'Static soft constraints under full observability: shaping / exploration / curriculum' \
+	    --out RESULTS_STATIC_table.md --csv runs/static_summary.csv
 
 plot: ## the deliverable figure (your PPO vs SB3 vs random)
 	$(PY) scripts/plot_curves.py \

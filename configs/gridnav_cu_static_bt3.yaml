@@ -1,0 +1,49 @@
+# ARM C -- Stage 4 of PLAN_MASTER_WEEK2.md: success-triggered curriculum.
+#
+# Identical to configs/gridnav_c_static_bt3.yaml except for the curriculum block.
+# Full 8x8 grid observation, 192 inputs, exactly as week 2.
+#
+# THE env: BLOCK BELOW IS THE TARGET -- the hard task, the same one
+# gridnav_c_static_bt3.yaml declares and the one this run is EVALUATED on. The
+# curriculum starts at -0.25 and ramps up to it as the running success rate
+# clears 0.7, stepping back down below 0.3 (ADR; OpenAI et al. 2019). Declaring
+# the target rather than the start is what stops scripts/eval.py from silently
+# measuring the easy task -- see envs/wrappers.py::CurriculumWrapper.
+#
+# Why this arm has the strongest prior: `static_p025` reaches 0.993 success on
+# the SAME layout distribution with the SAME full-grid observation, while
+# `static_p5` reaches 0.126. A policy that solves this navigation therefore
+# exists inside this representation class; what fails is finding it when the
+# penalty is harsh from step 0. Learn the navigation first, the avoidance second.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cu_*.yaml' --seeds 1 2 3
+exp_name: ppo_cu_static_bt3
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+curriculum:
+  knob: penalty       # ramps -0.25 -> the env: penalty below
+  start: -0.25
+  rungs: 3
+  window: 200         # episodes of shared experience per decision
+  up: 0.7
+  down: 0.15         # a safety valve, not a routine event
+  patience_frac: 0.25 # leave a rung after 25% of the budget even if unmastered
+env:
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: static
+    n_regions: 3
+    violation: backtrack
+    backtrack_steps: 3
+    penalty: -1.0

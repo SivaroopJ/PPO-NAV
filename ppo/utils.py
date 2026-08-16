@@ -82,7 +82,14 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
 
     def thunk():
         from envs.adapters import adapt_observations
-        from envs.wrappers import EpisodeCostWrapper
+        from envs.wrappers import (
+            CountBonusWrapper,
+            CountTable,
+            CurriculumState,
+            CurriculumWrapper,
+            EpisodeCostWrapper,
+            build_ladder,
+        )
 
         register_optional_envs(args.env_id)
 
@@ -94,6 +101,51 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
             env = gym.wrappers.RecordVideo(env, f"videos/{run_name}")
         else:
             env = gym.make(args.env_id, render_mode=render_mode, **kwargs)
+        # The curriculum goes on innermost, so it mutates the GridNav config
+        # before any other wrapper reads a reward derived from it, and so its
+        # reset() runs before EpisodeCostWrapper zeroes the accumulator.
+        #
+        # The ladder is built from the config's OWN value as the target: the
+        # `env:` block declares the hard task, `curriculum.start` the easy one.
+        # Building the GridNavConfig for every rung here is not decoration --
+        # mutating cfg.constraint later bypasses GridNavConfig.__post_init__, so
+        # a rung that does not fit in the grid would otherwise surface as a
+        # RuntimeError from the region sampler thousands of episodes in.
+        if args.curriculum.enabled:
+            knob = args.curriculum.knob
+            target = getattr(args.env.constraint, knob)
+            ladder = build_ladder(knob, args.curriculum.start, target, args.curriculum.rungs)
+            for rung in ladder:
+                probe = asdict(args.env)
+                probe["constraint"] = {**probe["constraint"], knob: rung}
+                type(args.env)(**probe)  # raises if this rung cannot be placed
+            env = CurriculumWrapper(
+                env,
+                CurriculumState(
+                    ladder,
+                    window=args.curriculum.window,
+                    up=args.curriculum.up,
+                    down=args.curriculum.down,
+                    total_steps=args.total_timesteps,
+                    patience_frac=args.curriculum.patience_frac,
+                ),
+                knob,
+            )
+
+        # Intrinsic reward goes on FIRST, so everything downstream -- the cost
+        # accumulator, the observation adapter, the episode statistics -- sees
+        # one env with one reward. Each sub-env starts with its own table; the
+        # tables are collapsed into one by share_count_table() once the vector
+        # env exists, for the same reason share_obs_rms() exists.
+        if args.count_bonus > 0.0:
+            env = CountBonusWrapper(
+                env,
+                CountTable(
+                    beta=args.count_bonus,
+                    total_steps=args.total_timesteps,
+                    anneal_frac=args.count_bonus_anneal_frac,
+                ),
+            )
         # Accumulate info["cost"] into info["episode_cost"] at episode end.
         # Without this, Logger falls back to the FINAL STEP's cost, which equals
         # the episode total only while hazard_terminates=True (lava can then be
@@ -120,17 +172,27 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
     return thunk
 
 
-def _normalize_obs_wrappers(envs: gym.vector.VectorEnv) -> list:
-    """Every NormalizeObservation wrapper in the sub-env stacks, in env order."""
+def _sub_env_wrappers(envs: gym.vector.VectorEnv, cls) -> list:
+    """Every wrapper of type `cls` in the sub-env stacks, in env order.
+
+    Shared by the three share_* helpers below, which all exist for the same
+    reason: a running statistic living in a PER-ENV wrapper is silently wrong
+    when there are N of them.
+    """
     found = []
     for sub in envs.unwrapped.envs:
         env = sub
         while isinstance(env, gym.Wrapper):
-            if isinstance(env, gym.wrappers.NormalizeObservation):
+            if isinstance(env, cls):
                 found.append(env)
                 break
             env = env.env
     return found
+
+
+def _normalize_obs_wrappers(envs: gym.vector.VectorEnv) -> list:
+    """Every NormalizeObservation wrapper in the sub-env stacks, in env order."""
+    return _sub_env_wrappers(envs, gym.wrappers.NormalizeObservation)
 
 
 def share_obs_rms(envs: gym.vector.VectorEnv) -> None:
@@ -168,6 +230,75 @@ def share_obs_rms(envs: gym.vector.VectorEnv) -> None:
     shared = wrappers[0].obs_rms
     for w in wrappers[1:]:
         w.obs_rms = shared
+
+
+def _count_bonus_wrappers(envs: gym.vector.VectorEnv) -> list:
+    """Every CountBonusWrapper in the sub-env stacks, in env order."""
+    from envs.wrappers import CountBonusWrapper
+
+    return _sub_env_wrappers(envs, CountBonusWrapper)
+
+
+def share_count_table(envs: gym.vector.VectorEnv) -> None:
+    """Make all sub-envs share ONE visit-count table.
+
+    The exact shape of the trap share_obs_rms() documents, one wrapper along:
+    a count table is a running statistic held by a PER-ENV wrapper, so N
+    parallel envs would keep N independent tables, each seeing 1/N of the
+    visits. Every state would look N times rarer than it is (a bonus ~sqrt(N)
+    too large, 2.8x at num_envs=8) and the sub-envs would disagree about which
+    states are novel -- the disagreement being the part that cost Pendulum -920
+    against -213 on the reward-normalisation version of this bug.
+
+    All tables are empty at construction, so nothing is discarded by
+    overwriting them, and the step counter that drives the anneal is shared
+    along with the counts -- which is what makes it count TOTAL env steps rather
+    than per-sub-env steps, i.e. the same clock `total_timesteps` is measured on.
+
+    SyncVectorEnv only, for share_obs_rms's reason: sub-envs step sequentially
+    in this process, so the shared object needs no locking, while AsyncVectorEnv
+    would hand each process its own copy and silently reintroduce the bug.
+    """
+    assert isinstance(
+        envs.unwrapped, gym.vector.SyncVectorEnv
+    ), "a shared count table requires SyncVectorEnv; see the docstring"
+    wrappers = _count_bonus_wrappers(envs)
+    if not wrappers:
+        return
+    shared = wrappers[0].table
+    for w in wrappers[1:]:
+        w.table = shared
+
+
+def share_curriculum(envs: gym.vector.VectorEnv) -> None:
+    """Make all sub-envs share ONE curriculum level and success window.
+
+    The third instance of the trap `share_obs_rms` documents, and the one where
+    the consequence is least obvious. Eight private curricula would each see an
+    eighth of the episodes, so each would need eight times as long to fill its
+    success window, and -- because the seeds diverge -- they would promote at
+    different times and sit at DIFFERENT DIFFICULTIES simultaneously. The agent
+    would then be training on a mixture of tasks that nobody chose and that no
+    config records, which makes the run uninterpretable rather than merely slow.
+
+    Sharing also makes `window` mean what it says: 200 episodes of experience,
+    not 200 per sub-env.
+
+    SyncVectorEnv only, for the reason share_obs_rms gives -- sub-envs step
+    sequentially in this process, so the shared object needs no locking, while
+    AsyncVectorEnv would hand each process its own copy.
+    """
+    from envs.wrappers import CurriculumWrapper
+
+    assert isinstance(
+        envs.unwrapped, gym.vector.SyncVectorEnv
+    ), "a shared curriculum requires SyncVectorEnv; see the docstring"
+    wrappers = _sub_env_wrappers(envs, CurriculumWrapper)
+    if not wrappers:
+        return
+    shared = wrappers[0].state
+    for w in wrappers[1:]:
+        w.state = shared
 
 
 def obs_rms_state(envs: gym.vector.VectorEnv) -> dict | None:
@@ -215,6 +346,10 @@ def make_vector_env(args: Args, run_name: str) -> gym.vector.VectorEnv:
         # Must run AFTER the sub-envs exist. See share_obs_rms for why this is
         # not gym.wrappers.vector.NormalizeObservation.
         share_obs_rms(envs)
+    if args.count_bonus > 0.0:
+        share_count_table(envs)
+    if args.curriculum.enabled:
+        share_curriculum(envs)
     return envs
 
 
@@ -262,6 +397,11 @@ class Logger:
         self._window: dict[str, list[float]] = {"r": [], "l": [], "s": [], "c": []}
         self._rows_since_flush = 0
         self._last_step = 0
+        # Latest curriculum rung, or None when no curriculum is running. A
+        # curriculum that never left level 0 and one that reached the top and did
+        # not help produce identical return curves, so this is the difference
+        # between an explicable null result and an inexplicable one.
+        self._curriculum_level: int | None = None
 
         self._ep_f = open(self.dir / "episodes.csv", "w", newline="")
         self._ep = csv.writer(self._ep_f)
@@ -286,6 +426,11 @@ class Logger:
             infos["_episode"] == array([True, False, ...])
         """
         self._last_step = global_step
+        # Emitted by CurriculumWrapper on every step, so it is available whether
+        # or not an episode ended on this one.
+        level = infos.get("curriculum_level")
+        if level is not None:
+            self._curriculum_level = int(np.max(level))
         if "episode" not in infos:
             return
         mask = infos["_episode"]
@@ -366,6 +511,10 @@ class Logger:
 
     def log_update(self, global_step: int, iteration: int, **kw) -> None:
         self._flush_episode_window(global_step)
+        if self._curriculum_level is not None:
+            self.writer.add_scalar(
+                "charts/curriculum_level", float(self._curriculum_level), global_step
+            )
         sps = int(global_step / max(1e-9, time.time() - self.start))
         for key, value in kw.items():
             section = "charts" if key in ("lr",) else "losses"

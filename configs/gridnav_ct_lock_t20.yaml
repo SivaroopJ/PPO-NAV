@@ -1,0 +1,40 @@
+# CHANGE 4 of PLAN_WEEK2_FOLLOWUP.md -- time-indexed potential shaping.
+#
+# Identical to configs/gridnav_c_lock_t20.yaml except for the two shaping lines.
+# Full-grid observation on purpose, so the potential is isolated from change 2.
+#
+# These families are the sweep's worst performers (`lock_ep` 0.182, `periodic_6_3`
+# 0.224, both BELOW their 0.285 random baseline) and a static potential cannot
+# help them: their passable set changes WITHIN an episode, so a time-blind
+# Phi(s) gives the wrong gradient half the time. Phi(s, t) is computed over
+# `active_mask()` at the current step instead. Devlin & Kudenko (2012) extend
+# Ng's invariance result to exactly this shape; tests/test_shaping.py pins it on
+# a periodic grid.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_ct_*.yaml' --seeds 1 2 3
+exp_name: ppo_ct_lock_t20
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  shaping: true
+  shaping_potential: bfs_dynamic  # bfs | bfs_dynamic | manhattan
+  shaping_gamma: 0.99    # MUST equal gamma above
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: trigger_lockout
+    region_size: 2
+    n_regions: 3
+    n_triggers: 4
+    lockout_horizon: 20
+    penalty: -1.0

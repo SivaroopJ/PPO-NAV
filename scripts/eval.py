@@ -78,6 +78,20 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
         if args.env_id.startswith("GridNav")
         else coerce_env_kwargs(dict(env_kwargs or {}))
     )
+    if args.env_id.startswith("GridNav") and kwargs.get("shaping"):
+        # EVALUATE ON THE TASK'S OWN REWARD. Potential-based shaping adds
+        # gamma*Phi(s') - Phi(s) to every step, which telescopes to about
+        # -Phi(s_0) = +shortest_path over an episode -- roughly +5.4 on these 8x8
+        # configs. Left on, `mean_return` came back as 5.54 against an oracle of
+        # 0.95, i.e. an "optimality" of 5.86, and the shaped runs were silently
+        # incomparable with every unshaped one. Success and cost were never
+        # affected.
+        #
+        # Turning it off is not a workaround, it is the definition: Ng et al.
+        # (1999) guarantee the shaped MDP has the SAME optimal policy, so the
+        # quantity a shaped run should be judged on is the unshaped return. The
+        # shaping is a training device and does not belong in the measurement.
+        kwargs = {**kwargs, "shaping": False}
     return adapt_observations(gym.make(args.env_id, **kwargs))
 
 
@@ -118,6 +132,14 @@ def evaluate(args: EvalArgs) -> dict:
     import torch
 
     torch.set_num_threads(args.torch_threads)
+    # The SAMPLING policy draws its actions from torch's global generator. Left
+    # unseeded, `--policy checkpoint` without `--deterministic` gives a
+    # different answer every time it is run: re-evaluating the week-2 sweep
+    # moved success rates by up to 0.048 with nothing but the RNG changing,
+    # which is larger than several of the effects that table reports. Sampling
+    # is the HEADLINE metric on any blocking-constraint config
+    # (RESULTS_CONSTRAINTS.md section 3), so it has to be reproducible.
+    torch.manual_seed(args.seed)
 
     env_cfg = asdict(args.env)
     env_kwargs: dict = {}
@@ -212,11 +234,26 @@ def evaluate(args: EvalArgs) -> dict:
         policy_fn = lambda obs: env.action_space.sample()  # noqa: E731
 
     returns, lengths, successes, costs, optimal = [], [], [], [], []
+    oracle_src: set[str] = set()  # provenance: which distance the oracle used
     for ep in range(args.episodes):
         obs, info = env.reset(seed=args.seed + ep)
         # Shortest-path return is computable in closed form from the initial
-        # Manhattan distance -- that is the ceiling this policy is measured against.
-        d0 = info.get("manhattan")
+        # distance -- that is the ceiling this policy is measured against.
+        #
+        # It must be the distance a LEGAL path actually walks. `manhattan` goes
+        # straight through walls and forbidden regions, so on every constrained
+        # config it names a ceiling no policy can reach and inflates the
+        # magnitude of `optimality` by an unknown amount. `shortest_path` is the
+        # BFS distance over `walls | permanent_blockers()`; -1 means the goal is
+        # unreachable at all (only possible from walls), and a checkpoint
+        # evaluated before that key existed has no `shortest_path` -- both fall
+        # back to `manhattan` so old runs still produce a number.
+        d0 = info.get("shortest_path")
+        if d0 is None or d0 < 0:
+            d0 = info.get("manhattan")
+            oracle_src.add("manhattan")
+        else:
+            oracle_src.add("shortest_path")
         total, cost, steps, done, success = 0.0, 0.0, 0, False, False
         while not done:
             obs, reward, terminated, truncated, info = env.step(
@@ -257,6 +294,7 @@ def evaluate(args: EvalArgs) -> dict:
     if optimal:
         out["oracle_mean_return"] = float(np.mean(optimal))
         out["optimality_ratio"] = out["mean_return"] / out["oracle_mean_return"]
+        out["oracle_metric"] = "+".join(sorted(oracle_src))
 
     env.close()
     return out

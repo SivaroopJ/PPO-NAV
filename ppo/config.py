@@ -27,6 +27,92 @@ import tyro
 import yaml
 
 from envs.grid_nav import GridNavConfig
+from envs.wrappers import CURRICULUM_KNOBS
+
+
+@dataclass
+class CurriculumConfig:
+    """Success-triggered difficulty ramp. ``knob=""`` disables it entirely.
+
+    Nested on `Args`, so YAML says ``curriculum: {knob: penalty}`` and the CLI
+    says ``--curriculum.knob penalty``; `_merge` already recurses into nested
+    dataclasses and still raises on unknown keys.
+
+    THE `env:` BLOCK DECLARES THE TARGET. `start` is the easy end and the ramp
+    climbs toward whatever the config already asks for, so the checkpoint -- and
+    therefore `scripts/eval.py` -- sees the hard task. See
+    `envs/wrappers.py::CurriculumWrapper` for why that direction is the one that
+    cannot silently mis-measure a run.
+    """
+
+    knob: str = ""  # "" = off; penalty | n_regions | region_size
+    start: float = 0.0
+    """The easy end of the ladder. Ignored when `knob` is empty."""
+    rungs: int = 3
+    """Difficulty levels, inclusive of `start` and the target."""
+    window: int = 200
+    """Episodes in the running success window that drives promotion."""
+    up: float = 0.7
+    """Promote when the window's success rate reaches this."""
+    down: float = 0.15
+    """Demote when it falls to this. Both directions, ADR-style: a promotion
+    that turns out to be too hard should be undone rather than stalling the run
+    at a difficulty it cannot learn from. Kept well below the rates these
+    configs actually reach (0.32-0.46 at penalty -1.0) so demotion stays a
+    safety valve rather than a routine event."""
+    patience_frac: float = 0.25
+    """Fraction of `total_timesteps` after which a rung is left behind whether
+    or not it was mastered. 0.0 disables the backstop.
+
+    Not optional in practice. At `penalty: -1.0` the week-2 runs peak at a
+    200-episode success rate of 0.46 and NEVER reach `up`, so a purely
+    success-gated ramp stalls mid-ladder -- and the run is then EVALUATED on the
+    target it never trained on, which is a broken experiment rather than a
+    null result. At 0.25 with 3 rungs the agent is on the target task by
+    halfway through training at the latest."""
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.knob)
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        """Also called from `Args.finalize`, not only at construction.
+
+        A field assigned after `__post_init__` -- which is how every programmatic
+        caller and every test builds one -- would otherwise reach the wrapper
+        unchecked and fail inside `SyncVectorEnv`'s constructor, where the
+        traceback names gymnasium rather than the config.
+        """
+        if not self.enabled:
+            return
+        if self.knob not in CURRICULUM_KNOBS:
+            raise ValueError(
+                f"curriculum.knob must be one of {CURRICULUM_KNOBS} (or empty), "
+                f"got {self.knob!r}"
+            )
+        if self.rungs < 2:
+            raise ValueError(f"curriculum.rungs must be >= 2, got {self.rungs}")
+        if not 0.0 <= self.down < self.up <= 1.0:
+            raise ValueError(
+                f"need 0 <= curriculum.down < curriculum.up <= 1, "
+                f"got down={self.down} up={self.up}"
+            )
+        if self.window < 1:
+            raise ValueError(f"curriculum.window must be >= 1, got {self.window}")
+        if not 0.0 <= self.patience_frac <= 1.0:
+            raise ValueError(
+                f"curriculum.patience_frac must be in [0, 1], got {self.patience_frac}"
+            )
+        if self.patience_frac and self.patience_frac * (self.rungs - 1) > 1.0:
+            raise ValueError(
+                f"curriculum.patience_frac={self.patience_frac} x {self.rungs - 1} "
+                f"promotions exceeds the whole run: the target rung would never "
+                f"be reached, and the run would be evaluated on a task it never "
+                f"trained on"
+            )
 
 
 @dataclass
@@ -115,6 +201,21 @@ class Args:
     normalize_reward: bool = False
     """NEW. Running-std reward scaling, plus a clip to +-10. Detail #15.
     Separate flag from normalize_obs because it is far less often needed."""
+    count_bonus: float = 0.0
+    """NEW. beta for the count-based exploration bonus r += beta/sqrt(N(s)).
+    0.0 = off, and off means the wrapper is never constructed, so the transition
+    stream is untouched. See envs/wrappers.py::CountBonusWrapper -- it targets
+    the one failure (`static_p5`) that is exploration-limited rather than
+    representation-limited."""
+    count_bonus_anneal_frac: float = 1.0
+    """NEW. Fraction of `total_timesteps` over which beta decays linearly to 0.
+    1.0 anneals across the whole run. The anneal is not optional in spirit: the
+    bonus biases the objective, and only beta -> 0 makes the FINAL objective the
+    true one (Bellemare et al. 2016)."""
+    curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
+    """NEW. Success-triggered difficulty ramp; `curriculum.knob` empty = off, and
+    off means the wrapper is never constructed. tyro exposes these as
+    --curriculum.knob, --curriculum.start, ..."""
 
     # --- filled in at runtime ------------------------------------------------
     batch_size: int = 0
@@ -143,6 +244,26 @@ class Args:
                 f"potential-based shaping is policy-invariant only when the shaping "
                 f"discount equals the agent's: env.shaping_gamma={self.env.shaping_gamma} "
                 f"!= gamma={self.gamma}. Fix one of them."
+            )
+        if self.count_bonus < 0.0:
+            raise ValueError(f"count_bonus must be >= 0, got {self.count_bonus}")
+        if not 0.0 < self.count_bonus_anneal_frac <= 1.0:
+            raise ValueError(
+                f"count_bonus_anneal_frac must be in (0, 1], got "
+                f"{self.count_bonus_anneal_frac}"
+            )
+        if isinstance(self.curriculum, dict):  # YAML/CLI may hand back a plain dict
+            self.curriculum = CurriculumConfig(**self.curriculum)
+        self.curriculum.validate()
+        if self.curriculum.enabled and not self.env_id.startswith("GridNav"):
+            raise ValueError(
+                f"the curriculum ramps a GridNav constraint knob "
+                f"({self.curriculum.knob}); env_id={self.env_id} has none"
+            )
+        if self.curriculum.enabled and not self.env.constraint.enabled:
+            raise ValueError(
+                "curriculum.knob is set but env.constraint.kind is 'none': there is "
+                "no constraint to ramp"
             )
         return self
 

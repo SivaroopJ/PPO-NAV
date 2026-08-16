@@ -1,0 +1,54 @@
+# ARM D -- Stages 2a + 4 COMBINED: BFS potential shaping AND the penalty curriculum.
+#
+# Identical to configs/gridnav_c_static_big.yaml except for the shaping lines and the
+# curriculum block. Full 8x8 grid observation, 192 inputs, exactly as week 2.
+# NO count bonus: that arm measured as a null (0.391 against a 0.414 baseline)
+# and a regression on static_nobt, so combining it in would only add noise.
+#
+# Why combine these two and not the other pairs: run separately, shaping and the
+# curriculum each lifted the family mean from 0.414 to 0.915 / 0.853, and six of
+# eight configs are already at 0.96-1.00 on a single arm. The two that are NOT
+# are `static_p5` (0.707 shaping / 0.655 curriculum) and `static_big` (0.862 /
+# 0.257) -- and they are also where the two arms most disagree. Those two configs
+# are what this arm exists to move.
+#
+# The mechanisms are orthogonal, which is the reason to expect them to compose:
+# shaping densifies the learning signal at FIXED difficulty, the curriculum lowers
+# the difficulty EARLY. Neither substitutes for the other. Potential-based shaping
+# stays policy-invariant at every rung, because Phi does not depend on `penalty`.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_csu_*.yaml' --seeds 1 2 3
+exp_name: ppo_csu_static_big_geom
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+curriculum:
+  knob: region_size
+  start: 1
+  rungs: 2
+  window: 200
+  up: 0.7
+  down: 0.15         # a safety valve, not a routine event
+  patience_frac: 0.25 # leave a rung after 25% of the budget even if unmastered
+env:
+  shaping: true
+  shaping_potential: bfs  # shortest legal path, routing around forbidden cells
+  shaping_gamma: 0.99    # MUST equal gamma above
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: static
+    n_regions: 2
+    region_size: 2
+    violation: backtrack
+    backtrack_steps: 1
+    penalty: -1.0

@@ -27,7 +27,7 @@ Always go through `make`, or `source scripts/env.sh` for an interactive shell. B
 
 ```bash
 make help                # every target
-make test                # all 75 tests
+make test                # all 283 tests
 make test-env            # env + gymnasium-contract tests only
 make test-ppo            # tests marked needs_ppo (the algorithm spec)
 make setup               # editable install into the external venv (the one mutating step)
@@ -95,6 +95,19 @@ constrained RL (PPO-Lagrangian), so do not fold cost into the reward.
   and mutation-tested (GAE off-by-one, dropped truncation bootstrap, minibatching with
   replacement, wrong policy-head init gain, resampled actions in the update, flipped
   `explained_variance` sign are each caught). Treat a red test as the code being wrong.
+* **The shaping block runs at the very END of `step()`**, after `move_regions`, the goal move
+  and `advance_to(t + 1)`. Ng's telescoping needs Φ(s′) at the end of step *t* to be the same
+  quantity as Φ(s) at the start of step *t+1*, and those three lines are exactly what would
+  make them differ. Harmless while Φ was manhattan-to-a-static-goal; load-bearing for
+  `shaping_potential: bfs_dynamic`. `tests/test_shaping.py` value-iterates both MDPs and
+  catches the move (it was verified by mutation).
+* **`info["shortest_path"]` is the BFS distance, `-1` when unreachable — never `None`.**
+  gymnasium's vector info aggregation promotes a `None` to a `dtype=object` array. It runs once
+  per env step, so `_dist_field` caches on `(goal, blocker mask)`; both fully determine the
+  field, so a hit cannot be stale.
+* **A count table is per-sub-env state, like `obs_rms`.** `share_count_table()` in
+  `ppo/utils.py` collapses them, and it asserts `SyncVectorEnv` for the same reason
+  `share_obs_rms` does. Eight private tables would each see an eighth of the visits.
 * Row 0 is the **top** row; `MOVES[0]` is up. Moving into a wall is a **no-op**, not a slide.
 * Truncation lives inside `GridNavEnv`, not a `TimeLimit` wrapper, because `max_steps = 4*size`
   and `size` is a runtime kwarg. `envs/__init__.py` registers with `max_episode_steps=None`.
@@ -111,8 +124,9 @@ faster than reading charts.
 
 ## Known open issues (see RESULTS.md §5–6)
 
-* Observation dim is `2 * size**2`, so a 5×5 checkpoint cannot load into an 8×8 env at all.
-  Cross-size transfer needs a size-agnostic observation (CNN or relative coordinates).
+* Observation dim is `C * size**2`, so a 5×5 checkpoint cannot load into an 8×8 env.
+  `env.obs_window: w` makes it `C·w²`, independent of `size` — but no config on this branch
+  uses it, because the constraint work is deliberately fully observable.
 * The hazards config is the one config this PPO does not solve (~45% greedy success, negative
   optimality, `explained_variance` peaking at 0.37). It also confounds three variables at once
   (size, walls, hazards), so its underperformance is not attributable yet.
@@ -129,6 +143,16 @@ Two issues previously listed here are **fixed**: phantom zero-length episode rec
 
 ## Other documents
 
+* `PLAN_MASTER_WEEK2.md` — the whole map, in stages. **The live objective is Stages 2a, 3
+  and 4 applied to the STATIC (non-temporal) constraint family, with the observation held
+  fully observable** — 192 inputs, the same encoding week 2 used. Stage 0 (the BFS oracle,
+  `info["shortest_path"]`) is done and measured. Stage 1's egocentric window exists as
+  `env.obs_window` but is deliberately unused: cropping is a reduction of the observation,
+  which is the opposite of the constraint being worked under. Three arms, each changing
+  exactly ONE thing against `gridnav_c_<name>.yaml`:
+  `cs_*` = `shaping_potential: bfs`, `cb_*` = `Args.count_bonus`, `cu_*` = `Args.curriculum`.
+  `make sweep-cs` / `sweep-cb` / `sweep-cu`. `ct_*` (Stage 2b, `bfs_dynamic`) exists but
+  targets the temporal families and is out of scope.
 * `PLAN_POINTMAZE.md` — staged plan for continuous actions and the PointMaze benchmark,
   with verified `gymnasium-robotics` 1.4.2 facts (note: the *unsuffixed* `PointMaze_*-v3` ids
   are the **sparse** ones, and `continuing_task=True` means episodes never terminate).

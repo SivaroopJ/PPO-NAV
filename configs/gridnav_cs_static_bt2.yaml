@@ -1,0 +1,42 @@
+# ARM A -- Stage 2a of PLAN_MASTER_WEEK2.md: constraint-aware potential shaping.
+#
+# Identical to configs/gridnav_c_static_bt2.yaml except for the three shaping lines.
+# The observation stays the FULL 8x8 grid -- 192 inputs, exactly what week 2 used.
+# That is the point: the question is whether the static family can be lifted
+# WITHOUT reducing the observation.
+#
+# Phi(s) = -bfs_dist(agent, goal) over `walls | permanent_blockers()`. Manhattan
+# is inadmissible here for the same reason it was the wrong oracle: it tells the
+# agent to walk straight at a forbidden region, which is exactly the local
+# optimum Trott et al. (2019) describe. Potential-based shaping is policy
+# invariant (Ng, Harada & Russell 1999; Grzes & Kudenko 2008 for the
+# planner-distance form), so this CANNOT change what is optimal -- it is a value
+# function prior, and `explained_variance` is the metric to watch (Wiewiora 2003).
+# tests/test_shaping.py value-iterates both MDPs and pins the invariance.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cs_*.yaml' --seeds 1 2 3
+exp_name: ppo_cs_static_bt2
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  shaping: true
+  shaping_potential: bfs  # bfs = shortest path around walls and forbidden cells
+  shaping_gamma: 0.99    # MUST equal gamma above
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: static
+    n_regions: 3
+    violation: backtrack
+    backtrack_steps: 2
+    penalty: -1.0

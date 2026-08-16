@@ -1,0 +1,45 @@
+# ARM B -- Stage 3 of PLAN_MASTER_WEEK2.md: count-based exploration bonus.
+#
+# Identical to configs/gridnav_c_static_big.yaml except for the two count_bonus
+# lines. Full 8x8 grid observation, 192 inputs, exactly as week 2.
+#
+# r += beta/sqrt(N(s)), N keyed on the agent cell and shared across all 8
+# sub-envs (envs/wrappers.py::CountTable, ppo/utils.py::share_count_table), beta
+# annealed linearly to 0 so the FINAL objective is unbiased (Bellemare et al.
+# 2016; Tang et al. 2017 for the gridworld recipe).
+#
+# Expectation, recorded in advance: this is the weakest of the three arms. The
+# standstill on `static_p5` reads as "cannot tell safe from unsafe, so moving is
+# -EV" rather than "has not found the goal", and a novelty bonus makes the agent
+# move into cells it still cannot classify. Worth running as a control because
+# the code is written; a null result here is informative, not surprising.
+#
+# NOTE: charts/episodic_return INCLUDES the bonus during training. Every
+# scripts/eval.py number is bonus-free -- eval never builds this wrapper.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cb_*.yaml' --seeds 1 2 3
+exp_name: ppo_cb_static_big
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+count_bonus: 0.1  # beta in r += beta/sqrt(N(s)); 0.0 = off
+count_bonus_anneal_frac: 1.0  # decay beta to 0 across the whole run
+env:
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: static
+    n_regions: 2
+    region_size: 2
+    violation: backtrack
+    backtrack_steps: 1
+    penalty: -1.0
