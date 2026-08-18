@@ -26,6 +26,7 @@ from typing import Any
 import tyro
 import yaml
 
+from envs.continuous_constraints import ContinuousConstraintConfig
 from envs.grid_nav import GridNavConfig
 from envs.wrappers import CURRICULUM_KNOBS
 
@@ -213,6 +214,13 @@ class Args:
     bonus biases the objective, and only beta -> 0 makes the FINAL objective the
     true one (Bellemare et al. 2016)."""
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
+    cconstraint: ContinuousConstraintConfig = field(
+        default_factory=ContinuousConstraintConfig
+    )
+    """Soft constraints for CONTINUOUS envs (PointMaze). Deliberately separate
+    from `env.constraint`, which is GridNav's and is nested inside `GridNavConfig`
+    because it is part of that env's own config object. This one is a wrapper
+    applied by `make_env`, so it belongs on `Args`."""
     """NEW. Success-triggered difficulty ramp; `curriculum.knob` empty = off, and
     off means the wrapper is never constructed. tyro exposes these as
     --curriculum.knob, --curriculum.start, ..."""
@@ -255,6 +263,14 @@ class Args:
         if isinstance(self.curriculum, dict):  # YAML/CLI may hand back a plain dict
             self.curriculum = CurriculumConfig(**self.curriculum)
         self.curriculum.validate()
+        self.cconstraint.validate()
+        if self.cconstraint.goal_reward != 1.0 and "Dense" in self.env_id:
+            raise ValueError(
+                f"cconstraint.goal_reward scales the TASK reward, which is only "
+                f"'the payout at the destination' on a SPARSE env. {self.env_id} is "
+                f"dense, so it would scale the per-step reward everywhere instead. "
+                f"Use the unsuffixed (sparse) id."
+            )
         if self.curriculum.enabled and not self.env_id.startswith("GridNav"):
             raise ValueError(
                 f"the curriculum ramps a GridNav constraint knob "

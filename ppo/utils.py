@@ -111,6 +111,16 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
         # mutating cfg.constraint later bypasses GridNavConfig.__post_init__, so
         # a rung that does not fit in the grid would otherwise surface as a
         # RuntimeError from the region sampler thousands of episodes in.
+        # Continuous soft constraints go on INNERMOST of all, before the cost
+        # accumulator and before adapt_observations, so obs["achieved_goal"] is
+        # still the Dict entry it reads the agent's xy from. Constructed ONLY
+        # when enabled -- "off" must mean the wrapper does not exist, not that it
+        # adds zero, or the golden transition-stream hash moves.
+        if args.cconstraint.enabled:
+            from envs.continuous_constraints import ContinuousConstraintWrapper
+
+            env = ContinuousConstraintWrapper(env, args.cconstraint)
+
         if args.curriculum.enabled:
             knob = args.curriculum.knob
             target = getattr(args.env.constraint, knob)

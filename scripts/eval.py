@@ -38,7 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import envs  # noqa: F401  -- registers GridNav-v0
 from envs.adapters import adapt_observations
+from envs.continuous_constraints import ContinuousConstraintConfig
 from envs.grid_nav import GridNavConfig
+from envs.wrappers import EpisodeCostWrapper
 from ppo.config import coerce_env_kwargs
 
 
@@ -55,6 +57,12 @@ class EvalArgs:
     out_json: str | None = None
     torch_threads: int = 2
     quiet: bool = False
+    cconstraint: ContinuousConstraintConfig = field(
+        default_factory=ContinuousConstraintConfig
+    )
+    """Continuous soft constraints. Taken from the checkpoint for
+    --policy checkpoint, and from --config-env for the random baseline, so the
+    baseline is measured on the SAME constrained task the policy trained on."""
     env_kwargs: dict = field(default_factory=dict)
     """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
     Taken from the checkpoint for --policy checkpoint; pass explicitly for
@@ -92,7 +100,40 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
         # quantity a shaped run should be judged on is the unshaped return. The
         # shaping is a training device and does not belong in the measurement.
         kwargs = {**kwargs, "shaping": False}
-    return adapt_observations(gym.make(args.env_id, **kwargs))
+    env = gym.make(args.env_id, **kwargs)
+    # Same wrapper order as ppo/utils.py::make_env -- innermost, before the
+    # observation adapter, so it still sees the Dict observation. A constrained
+    # policy MUST be evaluated on its constrained task; without this the run
+    # would be scored on the unconstrained env and every cost would read 0.
+    if args.cconstraint.enabled:
+        from envs.continuous_constraints import ContinuousConstraintWrapper
+
+        env = ContinuousConstraintWrapper(env, args.cconstraint)
+        env = EpisodeCostWrapper(env)
+    return adapt_observations(env)
+
+
+def _wall_boxes_of(env) -> np.ndarray | None:
+    """Maze wall rectangles as (n, 4) xmin/ymin/xmax/ymax, or None if not a maze."""
+    maze = getattr(env.unwrapped, "maze", None)
+    if maze is None:
+        return None
+    grid = np.asarray(maze.maze_map)
+    s = maze.maze_size_scaling
+    out = []
+    for r in range(grid.shape[0]):
+        for c in range(grid.shape[1]):
+            if grid[r, c] == 1:
+                x, y = maze.cell_rowcol_to_xy(np.array([r, c]))
+                out.append([x - s / 2, y - s / 2, x + s / 2, y + s / 2])
+    return np.asarray(out, dtype=np.float64).reshape(-1, 4)
+
+
+def _dist_to_walls(env, boxes: np.ndarray) -> float:
+    xy = np.asarray(env.unwrapped.data.qpos[:2], dtype=np.float64)
+    dx = np.maximum(np.maximum(boxes[:, 0] - xy[0], xy[0] - boxes[:, 2]), 0.0)
+    dy = np.maximum(np.maximum(boxes[:, 1] - xy[1], xy[1] - boxes[:, 3]), 0.0)
+    return float(np.min(np.hypot(dx, dy)))
 
 
 def _checkpoint_obs_rms(ckpt: dict) -> dict | None:
@@ -158,6 +199,11 @@ def evaluate(args: EvalArgs) -> dict:
         if saved.get("env_id", "").startswith("GridNav"):
             env_cfg = {**saved.get("env", {}), **_explicit_env_overrides()}
         env_kwargs = saved.get("env_kwargs", {}) or {}
+        # Restore the constraint the policy TRAINED under. Without this a
+        # constrained checkpoint is evaluated on the bare env, every cost reads
+        # 0.0, and the arm looks free of violations because it was never charged.
+        if saved.get("cconstraint"):
+            args.cconstraint = ContinuousConstraintConfig(**saved["cconstraint"])
         args.env_id = saved.get("env_id", args.env_id)
         env = _build_env(args, env_cfg, env_kwargs)
 
@@ -235,6 +281,13 @@ def evaluate(args: EvalArgs) -> dict:
 
     returns, lengths, successes, costs, optimal = [], [], [], [], []
     oracle_src: set[str] = set()  # provenance: which distance the oracle used
+    # CLEARANCE PROFILE. Stage 1's wedge run reached 0.4% steps-inside-region and
+    # was still a failure -- it had pinned itself to the OPPOSITE wall (median
+    # wall distance 0.315 -> 0.103, hugging 16.9% -> 90.9%). None of success,
+    # cost, return or length showed that; it took watching the rollouts. These
+    # two make the pathology a number, so it is caught automatically next time.
+    wall_d: list[float] = []
+    wall_boxes = _wall_boxes_of(env)
     for ep in range(args.episodes):
         obs, info = env.reset(seed=args.seed + ep)
         # Shortest-path return is computable in closed form from the initial
@@ -266,6 +319,8 @@ def evaluate(args: EvalArgs) -> dict:
             # be true on an intermediate step and false at the end (PointMaze
             # under continuing_task keeps going after a goal), so latch it.
             success |= bool(info.get("is_success", info.get("success", False)))
+            if wall_boxes is not None:
+                wall_d.append(_dist_to_walls(env, wall_boxes))
             done = terminated or truncated
         returns.append(total)
         lengths.append(steps)
@@ -291,6 +346,10 @@ def evaluate(args: EvalArgs) -> dict:
         "success_rate": float(np.mean(successes)),
         "mean_cost": float(np.mean(costs)),
     }
+    if wall_d:
+        w = np.asarray(wall_d)
+        out["median_wall_distance"] = float(np.median(w))
+        out["frac_steps_hugging_wall"] = float((w < 0.15).mean())
     if optimal:
         out["oracle_mean_return"] = float(np.mean(optimal))
         out["optimality_ratio"] = out["mean_return"] / out["oracle_mean_return"]
@@ -329,6 +388,7 @@ def _apply_config_env(args: EvalArgs) -> EvalArgs:
     train = parse_train_args(["--config", args.config_env])
     args.env_id = train.env_id
     args.env = train.env
+    args.cconstraint = train.cconstraint
     if train.env_kwargs:
         args.env_kwargs = dict(train.env_kwargs)
     return args
