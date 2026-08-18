@@ -312,3 +312,58 @@ def test_eval_reads_both_the_new_dict_and_the_old_list_form():
     assert _checkpoint_obs_rms({"obs_rms": [entry, "second"]}) is entry
     assert _checkpoint_obs_rms({"obs_rms": None}) is None
     assert _checkpoint_obs_rms({}) is None
+
+
+# --------------------------------------------------------------------------
+# Regression: `act` on a SINGLE unbatched observation.
+#
+# Every act() test above passes a (B, OBS) batch, which is why this went
+# unnoticed until Stage 1's sampling evaluation crashed on it:
+#
+#   RuntimeError: expand(torch.FloatTensor{[1, 2]}, size=[2])
+#
+# `actor_logstd` is (1, act_dim) so it broadcasts over a batch inside
+# get_action_and_value. `scripts/eval.py`, `scripts/record.py` and
+# `scripts/dump_rollout.py` all call act() with ONE observation, where mean is
+# (act_dim,) and `expand_as` cannot reduce (1, act_dim) to one dimension.
+#
+# Only the sampling branch was affected -- deterministic returns the mean
+# directly -- and training never calls act() at all, so no measured result moved.
+# --------------------------------------------------------------------------
+def test_act_accepts_a_single_unbatched_observation(agent):
+    obs = np.random.randn(OBS).astype(np.float32)
+    greedy = agent.act(obs, deterministic=True)
+    assert greedy.shape == (ACT,)
+    sampled = agent.act(obs, deterministic=False)
+    assert sampled.shape == (ACT,)
+    assert not np.allclose(sampled, greedy, atol=1e-4)
+
+
+def test_unbatched_and_batched_act_agree_on_the_mean(agent):
+    """The two call shapes must describe the same policy, not merely both run."""
+    obs = np.random.randn(OBS).astype(np.float32)
+    single = agent.act(obs, deterministic=True)
+    batched = agent.act(obs[None, :], deterministic=True)
+    assert np.allclose(single, batched[0], atol=1e-7)
+
+
+def test_unbatched_sampling_uses_the_learnt_std(agent):
+    """A silently-wrong std would still return the right SHAPE. Pin the scale:
+    with actor_logstd forced to log(0.5), the sample spread must match it."""
+    with torch.no_grad():
+        agent.actor_logstd.fill_(float(np.log(0.5)))
+    torch.manual_seed(0)
+    obs = np.random.randn(OBS).astype(np.float32)
+    mean = agent.act(obs, deterministic=True)
+    draws = np.stack([agent.act(obs, deterministic=False) for _ in range(4000)])
+    assert np.allclose(draws.mean(axis=0), mean, atol=0.05)
+    assert np.allclose(draws.std(axis=0), 0.5, rtol=0.1)
+
+
+def test_discrete_act_also_accepts_one_observation():
+    """The GridNav path takes the same call shape and must keep working."""
+    torch.manual_seed(0)
+    disc = ActorCritic(OBS, 4)
+    obs = np.random.randn(OBS).astype(np.float32)
+    assert int(disc.act(obs, deterministic=True)) in range(4)
+    assert int(disc.act(obs, deterministic=False)) in range(4)

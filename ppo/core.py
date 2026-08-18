@@ -181,7 +181,16 @@ class ActorCritic(nn.Module):
             if deterministic:
                 action = mean
             else:
-                action = Normal(mean, self.actor_logstd.expand_as(mean).exp()).sample()
+                # reshape(-1), not expand_as(mean). `actor_logstd` is (1, act_dim)
+                # so that it broadcasts over a BATCH inside get_action_and_value,
+                # but `act` is also called with a SINGLE unbatched observation --
+                # which is exactly what scripts/eval.py does. `expand_as` then
+                # raised on mean of shape (act_dim,), because expand cannot
+                # reduce a (1, act_dim) tensor to one dimension. Flattening to
+                # (act_dim,) lets Normal broadcast correctly against both a
+                # (act_dim,) mean and a (batch, act_dim) one.
+                std = self.actor_logstd.reshape(-1).exp()
+                action = Normal(mean, std).sample()
             return action.cpu().numpy()
 
         logits = self.actor(x)
