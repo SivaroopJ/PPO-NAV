@@ -1,0 +1,57 @@
+# COVERAGE DIAGNOSTIC -- is the static-constraint failure caused by layout
+# entropy under an absolute-coordinate encoding?
+#
+# The claim under test: at 192 one-hot inputs with no weight sharing across grid
+# positions, the agent cannot generalise across resampled layouts, and it never
+# gets to memorise either because it sees each layout roughly ONCE.
+#
+# Measured from episodes.csv on the week-2 runs:
+#
+#   c_none    4,032 layouts / 155,457 episodes  ->  each seen ~38.6x
+#   c_static  145,111,680   /  26,190 episodes  ->  0.018% coverage, each ~1x
+#
+#   145,111,680 = 64 (agent) x 63 (goal) x C(61,3) (three forbidden cells)
+#
+# This config freezes the agent and the goal, which removes the 64x63 = 4,032
+# factor and leaves 35,990 layouts -- a 4,032x cut in entropy. The forbidden
+# cells STILL resample every episode (ConstraintEngine.reset() does this
+# unconditionally; there is no flag), so the constraint-generalisation problem
+# survives in isolation. That is deliberate: collapsing all three factors at once
+# would confound the variable of interest with plain navigation difficulty.
+#
+# Reading the result, against c_static's 0.369 and the cd_none control:
+#   * gap to cd_none closes  -> diagnosis confirmed; the policy IS expressible in
+#     this representation and the failure is one-shot task diversity. Build the
+#     lossless egocentric canvas / D4 augmentation next.
+#   * gap persists           -> diagnosis WRONG; the failure is the reward
+#     geometry (standing still is +EV, bounce-back livelocks), not coverage.
+#     Redirect to step_penalty / entropy annealing instead.
+#
+# Everything else is byte-identical to gridnav_c_static.yaml.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cd_*.yaml' --seeds 1 2 3
+exp_name: ppo_cd_static
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  random_start: false
+  random_goal: false
+  constraint:
+    kind: static
+    n_regions: 3
+    region_size: 1
+    violation: backtrack
+    backtrack_steps: 1
+    penalty: -1.0

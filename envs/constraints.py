@@ -74,6 +74,19 @@ class ConstraintConfig:
     n_regions: int = 2  # number of forbidden regions
     region_size: int = 1  # k -> each region is a k x k block
 
+    # --- layout entropy (diagnostic) --------------------------------------
+    # By default the regions are RESAMPLED every episode, which is what makes
+    # `static` hard: `c_static` draws from 145,111,680 layouts and sees each one
+    # about once in 26k training episodes (0.018% coverage). Setting this True
+    # freezes them to a single draw, collapsing the layout count to exactly
+    # `c_none`'s 4,032 (agent x goal) while leaving the difficulty distribution
+    # untouched -- which is the controlled comparison. The draw comes from its
+    # own `np.random.default_rng(freeze_seed)`, NOT from the env's `np_random`,
+    # so it is identical in training and in evaluation regardless of how each
+    # episode is seeded, and so that with the flag off not one draw moves.
+    freeze_regions: bool = False
+    freeze_seed: int = 0  # which single layout, when freeze_regions is True
+
     # --- what a violation does -------------------------------------------
     violation: str = "backtrack"  # backtrack | penalty_only
     backtrack_steps: int = 1  # cells reverted along the position history
@@ -212,6 +225,7 @@ class ConstraintEngine:
         self.cfg = cfg
         self.size = size
         self._regions: list[np.ndarray] = []
+        self._frozen: list[np.ndarray] | None = None
         self._triggers = np.zeros((size, size), dtype=bool)
         self._lock_until: int | None = None
         self._fired = False
@@ -235,11 +249,19 @@ class ConstraintEngine:
         occupied[tuple(agent)] = True
         occupied[tuple(goal)] = True
 
-        self._regions = []
-        for _ in range(cfg.n_regions):
-            block = self._sample_block(np_random, occupied, cfg.region_size)
-            self._regions.append(block)
-            occupied |= block
+        if cfg.freeze_regions:
+            # The frozen draw is placed BEFORE the agent and the goal (see
+            # GridNavEnv.reset, which unions frozen_mask() into `blocked`), so it
+            # cannot collide with them and needs no resampling here.
+            self._regions = [r.copy() for r in self.frozen_regions(walls, hazards)]
+            for block in self._regions:
+                occupied |= block
+        else:
+            self._regions = []
+            for _ in range(cfg.n_regions):
+                block = self._sample_block(np_random, occupied, cfg.region_size)
+                self._regions.append(block)
+                occupied |= block
 
         self._triggers = np.zeros((self.size, self.size), dtype=bool)
         if cfg.kind == "trigger_lockout":
@@ -254,6 +276,38 @@ class ConstraintEngine:
         self._patrol_sign = 1
         self._t = 0
         self._recompute_active()
+
+    def frozen_regions(self, walls: np.ndarray, hazards: np.ndarray) -> list[np.ndarray]:
+        """The single frozen layout, sampled once and cached forever.
+
+        Drawn from a private `default_rng(freeze_seed)` rather than the env's
+        `np_random` for two reasons. It keeps the frozen layout identical between
+        a training run and `scripts/eval.py` (which seeds every episode
+        separately, and would otherwise redraw the "frozen" regions each
+        episode), and it consumes nothing from `np_random`, so the golden
+        transition-stream invariant cannot move when the flag is off.
+
+        Only walls and hazards are excluded here -- the agent and the goal do not
+        exist yet at this point, which is exactly the inversion this flag needs:
+        the layout is fixed first and the agent/goal are then placed around it.
+        """
+        if self._frozen is None:
+            rng = np.random.default_rng(self.cfg.freeze_seed)
+            occupied = (walls | hazards).copy()
+            frozen = []
+            for _ in range(self.cfg.n_regions):
+                block = self._sample_block(rng, occupied, self.cfg.region_size)
+                frozen.append(block)
+                occupied |= block
+            self._frozen = frozen
+        return self._frozen
+
+    def frozen_mask(self, walls: np.ndarray, hazards: np.ndarray) -> np.ndarray:
+        """`frozen_regions` flattened to one boolean mask, for GridNavEnv.reset."""
+        mask = np.zeros((self.size, self.size), dtype=bool)
+        for block in self.frozen_regions(walls, hazards):
+            mask |= block
+        return mask
 
     def _sample_block(
         self, np_random: np.random.Generator, occupied: np.ndarray, k: int

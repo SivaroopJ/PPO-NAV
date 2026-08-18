@@ -1,0 +1,35 @@
+# COVERAGE DIAGNOSTIC on the WORST config in the sweep -- see
+# gridnav_cd_static.yaml for the full statement of what is being tested.
+#
+# static_p5 scored 0.126 in week 2 against a 0.285 random baseline: worse than
+# random, zero violations, parks in a corner. It is the cleanest read on the
+# question because it has the most headroom, and because p025 (penalty -0.25)
+# already proves a solving policy EXISTS inside this representation at 0.993.
+#
+# Frozen start/goal, resampling forbidden cells. Penalty -5.0 as in
+# gridnav_c_static_p5.yaml; everything else byte-identical to it.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cd_*.yaml' --seeds 1 2 3
+exp_name: ppo_cd_static_p5
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  random_start: false
+  random_goal: false
+  constraint:
+    kind: static
+    n_regions: 3
+    violation: backtrack
+    penalty: -5.0

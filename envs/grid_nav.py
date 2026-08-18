@@ -254,6 +254,14 @@ class GridNavEnv(gym.Env):
             self._hazards = self._sample_mask(self.cfg.n_hazards, forbid=self._walls)
 
         blocked = self._walls | self._hazards
+        if self._constraints is not None and self.cfg.constraint.freeze_regions:
+            # INVERTED PLACEMENT ORDER. Normally the agent and the goal go down
+            # first and the regions are sampled around them; with a frozen layout
+            # the regions cannot move, so they are placed first and the agent and
+            # the goal are sampled around THEM. Without this the frozen regions
+            # could land on the goal, which would make the episode unwinnable
+            # through no fault of the policy.
+            blocked = blocked | self._constraints.frozen_mask(self._walls, self._hazards)
         if "agent" in options:
             self._agent = np.asarray(options["agent"], dtype=np.int64)
         else:

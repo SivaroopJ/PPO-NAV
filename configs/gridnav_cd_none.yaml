@@ -1,0 +1,31 @@
+# COVERAGE DIAGNOSTIC -- control arm.
+#
+# Identical to gridnav_c_none.yaml except that the start and the goal are FROZEN
+# at (0,0) and (size-1, size-1). This arm exists only to calibrate the other two:
+# freezing start/goal makes the navigation easier for reasons that have nothing
+# to do with constraints, and without this control that confound is charged to
+# the constraint result. Read the GAP between cd_static* and cd_none, not the
+# absolute numbers.
+#
+# c_none already sits at 0.997, so this arm has essentially no headroom -- which
+# is the point. It should stay at ~1.0; if it moves, something else changed.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cd_*.yaml' --seeds 1 2 3
+exp_name: ppo_cd_none
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  random_start: false
+  random_goal: false

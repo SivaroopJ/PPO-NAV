@@ -1,0 +1,47 @@
+# VARIANT B -- the controlled layout-entropy diagnostic.
+#
+# Variant A (gridnav_cd_*.yaml) froze the START and GOAL. That cut entropy 4,032x
+# but ALSO fixed the shortest path at 14, the maximum -- a distance that occurs in
+# 0.1% of normal c_static episodes, against a mean of 5.42 and 38.8% of episodes
+# at <= 4 steps. Random start/goal was acting as an implicit curriculum, and
+# removing it confounded the test: two variables moved in opposite directions.
+#
+# This variant does the opposite and freezes the FORBIDDEN CELLS instead, leaving
+# start and goal random. The difficulty distribution is then byte-identical to
+# c_static's, and the only thing that moves is layout count:
+#
+#   c_none      4,032 layouts (64 agent x 63 goal)          -> 0.997 success
+#   c_static  145,111,680     (x C(61,3) forbidden sets)    -> 0.369 success
+#   THIS ARM      3,660       (61 agent x 60 goal, 1 set)   -> ?
+#
+# 3,660 against c_none's 4,032 is a matched comparison. If success climbs toward
+# c_none, the 0.018%-coverage account of the failure is confirmed and the lossless
+# egocentric canvas / D4 augmentation are the indicated fixes. If it stays near
+# 0.369, the diagnosis is WRONG and the failure is reward geometry -- the +EV of
+# standing still, and the bounce-back livelock -- not representation.
+#
+#   python scripts/sweep.py --configs 'configs/gridnav_cf_*.yaml' --seeds 1 2 3
+# Against gridnav_c_static_p5.yaml (0.126, the worst config, most headroom).
+exp_name: ppo_cf_static_p5
+env_id: GridNav-v0
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 128
+learning_rate: 2.5e-4
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 4
+num_minibatches: 4
+ent_coef: 0.01
+bootstrap_on_truncation: true
+torch_threads: 2
+env:
+  size: 8
+  max_steps: 48
+  constraint:
+    kind: static
+    n_regions: 3
+    violation: backtrack
+    penalty: -5.0
+    freeze_regions: true
+    freeze_seed: 0
