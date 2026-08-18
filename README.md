@@ -3,7 +3,7 @@
 PPO implemented from scratch, validated on CartPole, then tested on a custom grid
 navigation task that ramps up in difficulty (reward tiles, obstacles, hazards, moving goals).
 
-`PLAN.md` is the day-by-day plan. This file is the operating manual.
+`MD_files/week1/PLAN.md` is the day-by-day plan. This file is the operating manual.
 
 ## Quick start
 
@@ -42,7 +42,7 @@ and mutation-tested: seeding the GAE off-by-one, dropping the truncation bootstr
 minibatches with replacement, using the wrong policy-head init gain, resampling actions in the
 update, and flipping the `explained_variance` sign are each caught by 1–4 tests.
 
-Results live in `RESULTS.md` (the numbers) and `RESULTS_EXPLAINED.md` (the same numbers from
+Results live in `MD_files/week1/RESULTS.md` (the numbers) and `MD_files/week1/RESULTS_EXPLAINED.md` (the same numbers from
 first principles, plus every bug found and the work left to do).
 
 ## Measured reference numbers
@@ -63,7 +63,7 @@ SB3 reaches the ceiling, so **the environment is definitively learnable** — th
 the whole point of running the oracle first, and it is what makes a failure attributable. Our
 PPO matches the oracle and the analytic ceiling on every seed.
 
-Down the difficulty ramp (`RESULTS.md` §3): 8×8 solves at 0.95–1.00 optimality; a moving goal
+Down the difficulty ramp (`MD_files/week1/RESULTS.md` §3): 8×8 solves at 0.95–1.00 optimality; a moving goal
 is free down to `goal_move_every=2` and needs retraining at 1; **hazards is the one
 configuration that is not solved** (≈45% greedy success, negative optimality).
 
@@ -77,7 +77,7 @@ configuration that is not solved** (≈45% greedy success, negative optimality).
 
 ## Read this before you touch anything: three things that will bite you
 
-### 1. `PLAN.md`'s CartPole gate is wrong
+### 1. `MD_files/week1/PLAN.md`'s CartPole gate is wrong
 
 It says "~500 in ≤150k steps". **Not reachable with these hyperparameters** — the known-good
 reference scores ~315 at 150k, and an independent SB3 run agrees (402 ± 104 final-eval).
@@ -153,7 +153,7 @@ Two of those fixes are worth knowing about because they change what you see:
 
 Still open (all research, not defects): the hazards config is unsolved and confounds three
 variables at once; v0 saturates too fast for ablations; the observation is `2 · size²` so
-cross-size transfer is architecturally impossible. See `RESULTS_EXPLAINED.md` Parts VI–VII.
+cross-size transfer is architecturally impossible. See `MD_files/week1/RESULTS_EXPLAINED.md` Parts VI–VII.
 
 ## Layout
 

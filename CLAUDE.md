@@ -10,8 +10,8 @@ design rests on one strategy: **never debug a new algorithm and a new environmen
 time.** The algorithm is verified against `reference/ppo_cleanrl_ref.py` on CartPole; the env
 is verified against the SB3 PPO oracle. Only then are they combined.
 
-`PLAN.md` is the (amended) day-by-day plan, `README.md` the operating manual, `RESULTS.md` the
-measured numbers, `RESULTS_EXPLAINED.md` a long-form walkthrough. Note that `README.md`'s
+`MD_files/week1/PLAN.md` is the (amended) day-by-day plan, `README.md` the operating manual, `MD_files/week1/RESULTS.md` the
+measured numbers, `MD_files/week1/RESULTS_EXPLAINED.md` a long-form walkthrough. Note that `README.md`'s
 "what is yours" section is stale: `ppo/core.py`, `ppo/buffer.py` and `ppo/train.py` are
 implemented as of commit `6cdd254` (the old `NotImplementedError` scaffolding lines survive
 commented out, one per step, alongside the cleanrl line numbers each block maps to).
@@ -88,7 +88,7 @@ constrained RL (PPO-Lagrangian), so do not fold cost into the reward.
 * **Do not add features to `reference/ppo_cleanrl_ref.py`.** It is upstream `fe8d8a0` plus
   exactly three marked `PATCH(gym1.3)` hunks (`gym13.patch` is the audit trail); its value is
   that everything else is byte-identical. Change `ppo/` instead. Never modify `~/projects/cleanrl`.
-* **CartPole's gate is 500k steps / ≥450**, not PLAN.md's original "500 in ≤150k" — that is
+* **CartPole's gate is 500k steps / ≥450**, not MD_files/week1/PLAN.md's original "500 in ≤150k" — that is
   unreachable with these hyperparameters (`anneal_lr` spends a short run at near-zero LR). A
   correct implementation scores ~315 at 150k; do not mistake that for failure.
 * **The tests are the specification.** They were validated against a known-correct implementation
@@ -122,7 +122,7 @@ In order: `charts/episodic_return` rising; `losses/explained_variance` climbing 
 not assume. Always run 3 seeds. `make watch CKPT=...` renders an ascii rollout and is usually
 faster than reading charts.
 
-## Known open issues (see RESULTS.md §5–6)
+## Known open issues (see MD_files/week1/RESULTS.md §5–6)
 
 * Observation dim is `C * size**2`, so a 5×5 checkpoint cannot load into an 8×8 env.
   `env.obs_window: w` makes it `C·w²`, independent of `size` — but no config on this branch
@@ -143,7 +143,7 @@ Two issues previously listed here are **fixed**: phantom zero-length episode rec
 
 ## Other documents
 
-* `PLAN_MASTER_WEEK2.md` — the whole map, in stages. **The live objective is Stages 2a, 3
+* `MD_files/week2/PLAN_MASTER_WEEK2.md` — the whole map, in stages. **The live objective is Stages 2a, 3
   and 4 applied to the STATIC (non-temporal) constraint family, with the observation held
   fully observable** — 192 inputs, the same encoding week 2 used. Stage 0 (the BFS oracle,
   `info["shortest_path"]`) is done and measured. Stage 1's egocentric window exists as
@@ -153,10 +153,10 @@ Two issues previously listed here are **fixed**: phantom zero-length episode rec
   `cs_*` = `shaping_potential: bfs`, `cb_*` = `Args.count_bonus`, `cu_*` = `Args.curriculum`.
   `make sweep-cs` / `sweep-cb` / `sweep-cu`. `ct_*` (Stage 2b, `bfs_dynamic`) exists but
   targets the temporal families and is out of scope.
-* `PLAN_POINTMAZE.md` — staged plan for continuous actions and the PointMaze benchmark,
+* `MD_files/week2/PLAN_POINTMAZE.md` — staged plan for continuous actions and the PointMaze benchmark,
   with verified `gymnasium-robotics` 1.4.2 facts (note: the *unsuffixed* `PointMaze_*-v3` ids
   are the **sparse** ones, and `continuing_task=True` means episodes never terminate).
-* `RESULTS_POINTMAZE.md` — the execution of that plan. Continuous PPO works; ours matches the
+* `MD_files/week2/RESULTS_POINTMAZE.md` — the execution of that plan. Continuous PPO works; ours matches the
   SB3 oracle on PointMaze. Read §4 before quoting any PointMaze return: dense reward plus
   `continuing_task=False` makes **return a perverse objective** — reaching the goal ends the
   episode and forfeits the rest, so both agents learn to loiter near it instead.
@@ -186,14 +186,14 @@ Three traps, all of which bit during implementation and all now covered by
   project cannot use. `share_obs_rms` asserts `SyncVectorEnv`, because `AsyncVectorEnv` would
   give each process its own copy and silently reintroduce the bug.
 * `normalize_obs` is mandatory for continuous control and must stay **off** for GridNav, whose
-  observations are already one-hot in [0, 1] — turning it on makes `RESULTS.md` irreproducible.
+  observations are already one-hot in [0, 1] — turning it on makes `MD_files/week1/RESULTS.md` irreproducible.
 
 Observation statistics are saved into the checkpoint (`obs_rms`, a single shared dict; older
 checkpoints hold a per-env list and both are still read) and replayed frozen at evaluation.
 `scripts/eval.py` does the same for SB3's `vecnormalize.pkl` — without it the oracle is fed raw
 observations and scores −1300 instead of −160, which makes it worthless as an oracle. A
 handicapped oracle is worse than no oracle: it confirms whatever you already believe.
-* `GPU_NOTES.md` — why this workload stays on CPU (the K80s are unusable *and* the tensor math
+* `MD_files/GPU_NOTES.md` — why this workload stays on CPU (the K80s are unusable *and* the tensor math
   is ~9% of wall clock), plus the exact steps to enable CUDA on hardware where it makes sense.
 
 ## Conventions

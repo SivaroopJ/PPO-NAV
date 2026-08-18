@@ -122,7 +122,7 @@ eval-constraints: ## greedy AND sampling eval of every constraint run
 summarize-constraints: ## the cross-config table -> RESULTS_CONSTRAINTS.md
 	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' --group \
 	    --title 'Week 2, task 1: soft constraints on GridNav 8x8' \
-	    --out RESULTS_CONSTRAINTS_table.md --csv runs/constraints_summary.csv
+	    --out MD_files/week2/RESULTS_CONSTRAINTS_table.md --csv runs/constraints_summary.csv
 
 # --- static soft constraints, full observability (PLAN_MASTER_WEEK2.md) ------
 # The live objective: lift the NON-TEMPORAL constraint family while the
@@ -182,7 +182,7 @@ eval-static: ## greedy AND sampling eval of every static-arm run
 summarize-static: ## week 2 baseline + all three arms, one table
 	$(PY) scripts/summarize_sweep.py --runs 'runs/GridNav-v0__ppo_c_*' 'runs/GridNav-v0__ppo_c[sbu]*_*' --group \
 	    --title 'Static soft constraints under full observability: shaping / exploration / curriculum' \
-	    --out RESULTS_STATIC_table.md --csv runs/static_summary.csv
+	    --out MD_files/week2/RESULTS_STATIC_table.md --csv runs/static_summary.csv
 
 plot: ## the deliverable figure (your PPO vs SB3 vs random)
 	$(PY) scripts/plot_curves.py \
