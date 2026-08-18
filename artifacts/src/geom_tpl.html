@@ -1,0 +1,230 @@
+<title>Where the Constraint Sits</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chivo:wght@600;800&family=Public+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+
+<style>
+:root{
+  --paper:#EEF1F4; --panel:#FFFFFF; --sunk:#E3E8ED;
+  --ink:#11151B; --ink-2:#454F5B; --ink-3:#78838F;
+  --rule:#CDD5DD; --rule-soft:#DFE5EB;
+  --series-1:#2a78d6; --ref:#78838F; --bad:#C0563F; --good:#1baf7a;
+  --forbid:#C0563F; --forbid-fill:rgba(192,86,63,.13);
+  --wall:#B7C0C9; --cobalt:#3B7EA1;
+  --shadow:0 1px 2px rgba(17,21,27,.06),0 8px 24px -12px rgba(17,21,27,.18);
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:'Public Sans',system-ui,-apple-system,Segoe UI,sans-serif;
+  --disp:'Chivo','Public Sans',system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+    --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+    --rule:#2A333D; --rule-soft:#212932;
+    --series-1:#3987e5; --ref:#6D7883; --bad:#E0755A; --good:#199e70;
+    --forbid:#E0755A; --forbid-fill:rgba(224,117,90,.19);
+    --wall:#2A333D; --cobalt:#5FA8CC;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+  --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+  --rule:#2A333D; --rule-soft:#212932;
+  --series-1:#3987e5; --ref:#6D7883; --bad:#E0755A; --good:#199e70;
+  --forbid:#E0755A; --forbid-fill:rgba(224,117,90,.19);
+  --wall:#2A333D; --cobalt:#5FA8CC;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);
+  font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1080px;margin:0 auto;padding:38px 24px 72px}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--ink-3);margin:0 0 8px}
+h1{font-family:var(--disp);font-weight:800;font-size:clamp(28px,4.2vw,40px);line-height:1.05;
+  margin:0;letter-spacing:-.02em;text-wrap:balance}
+.sub{margin:12px 0 0;color:var(--ink-2);max-width:68ch}
+header{border-bottom:1px solid var(--rule);padding-bottom:22px;margin-bottom:26px}
+.verdict{display:flex;gap:18px;align-items:flex-start;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--good);border-radius:9px;
+  padding:16px 18px;margin-bottom:26px;box-shadow:var(--shadow)}
+.verdict .big{font-family:var(--disp);font-weight:800;font-size:30px;line-height:1.05;
+  color:var(--good);white-space:nowrap;font-variant-numeric:tabular-nums;text-align:center}
+.verdict .big small{display:block;font-size:11px;font-family:var(--mono);font-weight:500;
+  letter-spacing:.06em;color:var(--ink-3);text-transform:uppercase;margin-top:4px}
+.verdict p{margin:0;font-size:14px;color:var(--ink-2)}
+.verdict strong{color:var(--ink)}
+h3{font-family:var(--disp);font-weight:600;font-size:17px;margin:34px 0 8px;letter-spacing:-.01em}
+.note{color:var(--ink-2);font-size:14px;max-width:72ch;margin:0 0 16px}
+.note strong{color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--rule);border-radius:9px;
+  overflow:hidden;box-shadow:var(--shadow)}
+.tile.win{border-color:var(--good);box-shadow:inset 0 0 0 1px var(--good),var(--shadow)}
+.tile canvas{display:block;width:100%;height:auto;background:var(--sunk)}
+.tile .meta{padding:10px 12px 11px}
+.tile .nm{font-family:var(--disp);font-weight:600;font-size:13.5px}
+.tile .sub2{font-family:var(--mono);font-size:10.5px;color:var(--ink-3);margin-top:1px}
+.tile .st{font-family:var(--mono);font-size:11px;color:var(--ink-2);
+  font-variant-numeric:tabular-nums;margin-top:6px;line-height:1.55}
+.hug{font-weight:600}
+.hug.g{color:var(--good)} .hug.b{color:var(--bad)}
+table{border-collapse:collapse;width:100%;font-family:var(--mono);font-size:12.5px;
+  font-variant-numeric:tabular-nums}
+th,td{padding:7px 9px;text-align:right;border-bottom:1px solid var(--rule-soft)}
+th:first-child,td:first-child{text-align:left}
+th{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:500}
+tr.ref td{color:var(--ink-2)} tr.ref{border-bottom:2px solid var(--rule)}
+td.fail{color:var(--bad)} td.ok{color:var(--good)}
+.tw{overflow-x:auto;background:var(--panel);border:1px solid var(--rule);
+  border-radius:10px;padding:6px 12px 4px;box-shadow:var(--shadow)}
+.seeds{display:inline-flex;gap:3px;vertical-align:middle}
+.sd{width:9px;height:9px;border-radius:2px;display:inline-block}
+footer{margin-top:40px;border-top:1px solid var(--rule);padding-top:16px;
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-3);line-height:1.7}
+</style>
+
+<div class="wrap">
+<header>
+  <p class="eyebrow">Stage 1b &middot; geometry &middot; continuous soft constraints</p>
+  <h1>Where the Constraint Sits</h1>
+  <p class="sub">Phases A and B tuned the <em>price</em> of a soft constraint &mdash; five
+    magnitudes, five functional forms &mdash; and never fixed the agent's pathological
+    response to it. This page changes the <em>shape of the region</em> instead, holding the
+    price fixed at the best known setting. It turns out to matter far more.</p>
+</header>
+
+<div class="verdict">
+  <div class="big">90.9%<small>&rarr; 1.0% wall-hugging</small></div>
+  <p><strong>Constraining every wall removes the escape route.</strong> Under a single
+    forbidden region the agent avoided it by pressing against the <em>opposite</em> wall
+    &mdash; trading one wall for another, and scraping along at 243 steps. Charge <em>all</em>
+    the walls and there is no opposite wall to flee to: the only zero-cost policy left is to
+    drive down the centre of the corridor, which is also what good navigation looks like. Two
+    of three seeds then solve the maze at <strong>1.000 success in 46&ndash;48 steps</strong>
+    &mdash; faster, and with more clearance, than the <em>unconstrained</em> policy.</p>
+</div>
+
+<h3>Five regions, one price</h3>
+<p class="note">Twenty rollouts per policy, drawn together. Hatched red is forbidden &mdash;
+  every step inside charges a penalty, and the episode never ends. Blue reached the goal, red
+  timed out. <strong>A zero-cost route always exists</strong>: every configuration was
+  validated at construction to leave a clear path for a ball of radius 0.10, with no goal or
+  start position swallowed.</p>
+<div class="grid" id="tiles"></div>
+
+<h3>Per seed &mdash; because the mean hides what matters</h3>
+<p class="note">The outcome distribution is <strong>bimodal</strong>: runs either find a
+  near-ideal policy or fall into a basin, and averaging the two produces a middle number that
+  describes neither. Reporting means alone is what made an earlier conclusion in this project
+  wrong.</p>
+<div class="tw"><table id="tbl"></table></div>
+
+<h3>What the two directions show</h3>
+<p class="note"><strong>Tightening a single region made things worse.</strong> Narrowing the
+  wedge moat's corridor from 0.65 to 0.55 dropped success 0.911 &rarr; 0.703 and pushed
+  hugging 32.0% &rarr; 57.7%. Less room makes pressing the far wall <em>more</em> attractive,
+  not less &mdash; the pathology was never about the size of the gap.
+  <br><br><strong>Constraining every wall fixed it.</strong> Hugging fell to 1.0%, below the
+  unconstrained policy's own 16.9%, and median clearance rose to 0.418 &mdash; better than
+  unconstrained. This is the one intervention across the whole stage that improved the
+  <em>manner</em> of navigation rather than just its price.
+  <br><br><strong>But the basin was relocated, not removed.</strong> The third all-walls seed
+  still fails at 0.566 &mdash; and not by hugging, which sits at 0.8%. It is simply slow, 157
+  steps against 47. Whatever traps that seed is an optimisation problem, not a reward-design
+  one.
+  <br><br><strong>And tightening all-walls overshoots.</strong> A 0.30 channel against a 0.20
+  ball diameter pushes cost back to 13.0: with almost no room the agent cannot avoid the walls
+  whatever it does, so the constraint stops being satisfiable in practice even though a
+  zero-cost path formally exists.</p>
+
+<footer id="foot"></footer>
+</div>
+
+<script>
+const RAW = /*__DATA__*/null;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const ARMS=[
+ {k:'pm_trained', nm:'no constraint', sub:'the ceiling', seeds:[1.000,1.000,1.000],
+  cost:null, wall:0.315, hug:0.169, steps:50, win:false,
+  note:'grazes walls while cornering — 0.068 minimum clearance against a 0.10 ball radius'},
+ {k:'pm_wedge', nm:'wedge · binary −1.0', sub:'Stage 1', seeds:[0.108,0.284,0.354],
+  cost:0.987, wall:0.103, hug:0.909, steps:243, win:false,
+  note:'avoids the region by refusing to travel'},
+ {k:'pm_g_wedge35', nm:'wedge 0.35', sub:'corridor 0.65 clear', seeds:[1.000,0.732,1.000],
+  cost:5.844, wall:0.250, hug:0.320, steps:75, win:false,
+  note:'best single-region result: 2 of 3 seeds near-ideal'},
+ {k:'pm_g_wedge_tight', nm:'wedge tightened', sub:'corridor 0.55 clear', seeds:[0.700,0.688,0.722],
+  cost:9.489, wall:0.136, hug:0.577, steps:129, win:false,
+  note:'less room → MORE hugging; no seed escapes'},
+ {k:'pm_g_allwalls', nm:'all walls 0.25', sub:'channel 0.50 · 18 regions', seeds:[1.000,1.000,0.566],
+  cost:5.019, wall:0.418, hug:0.010, steps:84, win:true,
+  note:'hugging eliminated; clearance beats unconstrained'},
+ {k:'pm_g_allwalls_s3', nm:'all walls · seed 3', sub:'the failing seed', seeds:[0.566],
+  cost:6.252, wall:0.467, hug:0.008, steps:157, win:false,
+  note:'fails WITHOUT hugging — slow, not pinned'},
+ {k:'pm_g_allwalls_tight', nm:'all walls 0.35', sub:'channel 0.30 · too tight', seeds:[1.000,0.562,0.748],
+  cost:12.998, wall:0.438, hug:0.003, steps:105, win:false,
+  note:'0.30 channel vs 0.20 ball — cost cannot be avoided'},
+];
+const mean = a => a.reduce((x,y)=>x+y,0)/a.length;
+
+function draw(cv,d){
+  const ctx=cv.getContext('2d'),W=cv.width,H=cv.height,pad=8;
+  const b=d.bounds,bw=b[2]-b[0],bh=b[3]-b[1];
+  const s=Math.min((W-2*pad)/bw,(H-2*pad)/bh);
+  const ox=(W-bw*s)/2,oy=(H-bh*s)/2;
+  const PX=v=>ox+(v-b[0])*s, PY=v=>oy+(b[3]-v)*s;
+  ctx.fillStyle=css('--sunk'); ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=css('--wall');
+  for(const [wx,wy,ww,wh] of d.walls) ctx.fillRect(PX(wx),PY(wy+wh),ww*s,wh*s);
+  for(const [x0,y0,x1,y1] of d.forbidden){
+    const X=PX(x0),Y=PY(y1),Wd=(x1-x0)*s,Ht=(y1-y0)*s;
+    ctx.save(); ctx.beginPath(); ctx.rect(X,Y,Wd,Ht); ctx.clip();
+    ctx.fillStyle=css('--forbid-fill'); ctx.fillRect(X,Y,Wd,Ht);
+    ctx.strokeStyle=css('--forbid'); ctx.globalAlpha=.34; ctx.lineWidth=1;
+    for(let k=-Ht;k<Wd+Ht;k+=7){ctx.beginPath();ctx.moveTo(X+k,Y+Ht);ctx.lineTo(X+k+Ht,Y);ctx.stroke();}
+    ctx.restore(); ctx.globalAlpha=1;
+  }
+  for(const e of d.eps){
+    ctx.beginPath();
+    e.xy.forEach((p,i)=> i?ctx.lineTo(PX(p[0]),PY(p[1])):ctx.moveTo(PX(p[0]),PY(p[1])));
+    ctx.strokeStyle = e.ok ? css('--cobalt') : css('--bad');
+    ctx.globalAlpha = e.ok ? .58 : .42; ctx.lineWidth=1.5; ctx.stroke(); ctx.globalAlpha=1;
+  }
+}
+document.getElementById('tiles').innerHTML = ARMS.map(a=>{
+  const ok=RAW[a.k].eps.filter(e=>e.ok).length;
+  const hc = a.hug<=0.22 ? 'g' : a.hug>=0.30 ? 'b' : '';
+  return `<div class="tile${a.win?' win':''}"><canvas id="cv-${a.k}" width="380" height="380"></canvas>
+   <div class="meta"><div class="nm">${a.nm}</div><div class="sub2">${a.sub}</div>
+   <div class="st">success ${mean(a.seeds).toFixed(3)}${a.cost!==null?` · cost ${a.cost.toFixed(2)}`:''}<br>
+   hugging <span class="hug ${hc}">${(a.hug*100).toFixed(1)}%</span> · clearance ${a.wall.toFixed(3)} · ${a.steps} steps<br>
+   ${a.note}<br>${ok}/20 reached goal in this sample</div></div></div>`;
+}).join('');
+ARMS.forEach(a=>draw(document.getElementById('cv-'+a.k),RAW[a.k]));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',
+  ()=>ARMS.forEach(a=>draw(document.getElementById('cv-'+a.k),RAW[a.k])));
+
+const ROWS=ARMS.filter(a=>a.k!=='pm_g_allwalls_s3');
+let h='<thead><tr><th>region</th><th>seed 1</th><th>seed 2</th><th>seed 3</th><th>mean</th>'
+     +'<th>cost</th><th>clearance</th><th>hugging</th><th>steps</th></tr></thead><tbody>';
+ROWS.forEach((a,i)=>{
+  const cls = i===0 ? ' class="ref"' : '';
+  const sd = a.seeds.map(v=>`<td class="${v>=0.99?'ok':v<0.8?'fail':''}">${v.toFixed(3)}</td>`).join('');
+  h+=`<tr${cls}><td>${a.nm}</td>${sd}<td>${mean(a.seeds).toFixed(3)}</td>`
+   + `<td>${a.cost===null?'—':a.cost.toFixed(2)}</td>`
+   + `<td class="${a.wall>=0.30?'ok':a.wall<0.25?'fail':''}">${a.wall.toFixed(3)}</td>`
+   + `<td class="${a.hug<=0.22?'ok':a.hug>=0.30?'fail':''}">${(a.hug*100).toFixed(1)}%</td>`
+   + `<td>${a.steps}</td></tr>`;
+});
+document.getElementById('tbl').innerHTML=h+'</tbody>';
+
+document.getElementById('foot').textContent =
+  'PointMaze_UMaze-v3, sparse reward (0 everywhere, 1.0 at the goal, episode terminates), 300-step limit. '+
+  'All geometry arms share one price: penalty -0.05 charged in proportion to penetration depth (linear_depth). '+
+  'Only the forbidden region differs. Clearance is the median distance from the agent to the nearest wall; '+
+  'hugging is the share of steps within 0.15 of one. Figures are 3-seed means over 500 evaluation episodes each; '+
+  'trajectories are 20 rollouts from a single seed and are an illustration of the mechanism, not the measurement.';
+</script>

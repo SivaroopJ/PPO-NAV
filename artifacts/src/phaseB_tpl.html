@@ -1,0 +1,250 @@
+<title>Penalty Shape Frontier</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chivo:wght@600;800&family=Public+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+
+<style>
+:root{
+  --paper:#EEF1F4; --panel:#FFFFFF; --sunk:#E3E8ED;
+  --ink:#11151B; --ink-2:#454F5B; --ink-3:#78838F;
+  --rule:#CDD5DD; --rule-soft:#DFE5EB;
+  --series-1:#2a78d6; --ref:#78838F;
+  --bad:#C0563F; --good:#1baf7a;
+  --forbid:#C0563F; --forbid-fill:rgba(192,86,63,.13);
+  --wall:#B7C0C9; --cobalt:#3B7EA1; --amber:#E0A13A;
+  --shadow:0 1px 2px rgba(17,21,27,.06),0 8px 24px -12px rgba(17,21,27,.18);
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:'Public Sans',system-ui,-apple-system,Segoe UI,sans-serif;
+  --disp:'Chivo','Public Sans',system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+    --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+    --rule:#2A333D; --rule-soft:#212932;
+    --series-1:#3987e5; --ref:#6D7883; --bad:#E0755A; --good:#199e70;
+    --forbid:#E0755A; --forbid-fill:rgba(224,117,90,.20);
+    --wall:#2A333D; --cobalt:#5FA8CC; --amber:#F0BC63;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+  --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+  --rule:#2A333D; --rule-soft:#212932;
+  --series-1:#3987e5; --ref:#6D7883; --bad:#E0755A; --good:#199e70;
+  --forbid:#E0755A; --forbid-fill:rgba(224,117,90,.20);
+  --wall:#2A333D; --cobalt:#5FA8CC; --amber:#F0BC63;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);
+  font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1080px;margin:0 auto;padding:38px 24px 72px}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--ink-3);margin:0 0 8px}
+h1{font-family:var(--disp);font-weight:800;font-size:clamp(28px,4.2vw,40px);line-height:1.05;
+  margin:0;letter-spacing:-.02em;text-wrap:balance}
+.sub{margin:12px 0 0;color:var(--ink-2);max-width:68ch}
+header{border-bottom:1px solid var(--rule);padding-bottom:22px;margin-bottom:26px}
+.verdict{display:flex;gap:16px;align-items:flex-start;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--bad);border-radius:9px;
+  padding:16px 18px;margin-bottom:26px;box-shadow:var(--shadow)}
+.verdict .big{font-family:var(--disp);font-weight:800;font-size:26px;line-height:1.1;
+  color:var(--bad);white-space:nowrap}
+.verdict p{margin:0;font-size:14px;color:var(--ink-2)}
+.verdict strong{color:var(--ink)}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:10px;
+  padding:16px 18px 12px;box-shadow:var(--shadow);margin-bottom:16px}
+.card h2{font-family:var(--disp);font-weight:600;font-size:16px;margin:0;letter-spacing:-.01em}
+.card .cap{font-family:var(--mono);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--ink-3);margin:3px 0 12px}
+.plot{width:100%;overflow-x:auto}
+svg{display:block;width:100%;height:auto;min-width:520px}
+.gl{stroke:var(--rule-soft);stroke-width:1}
+.axl{font-family:var(--mono);font-size:10px;fill:var(--ink-3)}
+.pl{font-family:var(--mono);font-size:11px;fill:var(--ink);font-weight:600}
+.pf{stroke:var(--ref);stroke-width:1.5;stroke-dasharray:4 4;fill:none;opacity:.8}
+h3{font-family:var(--disp);font-weight:600;font-size:17px;margin:34px 0 10px;letter-spacing:-.01em}
+.note{color:var(--ink-2);font-size:14px;max-width:72ch}
+.note strong{color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--rule);border-radius:9px;
+  overflow:hidden;box-shadow:var(--shadow)}
+.tile canvas{display:block;width:100%;height:auto;background:var(--sunk)}
+.tile .meta{padding:9px 11px 10px}
+.tile .nm{font-family:var(--disp);font-weight:600;font-size:13.5px}
+.tile .st{font-family:var(--mono);font-size:11px;color:var(--ink-3);
+  font-variant-numeric:tabular-nums;margin-top:2px}
+table{border-collapse:collapse;width:100%;font-family:var(--mono);font-size:12.5px;
+  font-variant-numeric:tabular-nums}
+th,td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--rule-soft)}
+th:first-child,td:first-child{text-align:left}
+th{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:500}
+tr.ref td{color:var(--ink-2)} tr.ref{border-bottom:2px solid var(--rule)}
+td.fail{color:var(--bad)} td.ok{color:var(--good)}
+.tw{overflow-x:auto;background:var(--panel);border:1px solid var(--rule);
+  border-radius:10px;padding:6px 12px 4px;box-shadow:var(--shadow)}
+footer{margin-top:40px;border-top:1px solid var(--rule);padding-top:16px;
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-3);line-height:1.7}
+</style>
+
+<div class="wrap">
+<header>
+  <p class="eyebrow">Stage 1b &middot; Phase B &middot; continuous soft constraints</p>
+  <h1>Penalty Shape Frontier</h1>
+  <p class="sub">Phase A ruled out penalty magnitude. This phase varies <em>how</em> the
+    penalty is charged &mdash; five ways of turning "you are near the forbidden region" into
+    a number &mdash; holding the magnitude at &minus;0.10 and the geometry fixed. Sampling
+    policy, 500 evaluation episodes, 3 seeds each.</p>
+</header>
+
+<div class="verdict">
+  <div class="big">Refuted</div>
+  <p><strong>Giving the penalty a gradient did not fix it.</strong> The hypothesis was that a
+    binary indicator carries no information about <em>how close</em> the agent is, so it
+    defaults to maximum margin. Making the penalty continuous should have cured that.
+    It didn't &mdash; and the two shapes that give the <em>most</em> gradient,
+    <code>margin_ramp</code> and <code>inverse_dist</code>, made the wall-hugging
+    <strong>worse</strong> (90.3% and 93.5% of steps against binary's 75.4%). What the phase
+    found instead is a hard trade-off, below.</p>
+</div>
+
+<div class="card">
+  <h2>Success against cost: a frontier, not a solution</h2>
+  <p class="cap">every arm trades one for the other &middot; up and left is better &middot; nothing reaches the corner</p>
+  <div class="plot" id="scatter"></div>
+</div>
+
+<h3>What each policy actually does</h3>
+<p class="note">Twenty rollouts per arm, all drawn at once. The hatched box is the forbidden
+  region &mdash; a moat around the maze's central divider, charging for every step inside and
+  never ending the episode. <strong>A zero-cost route always exists</strong>: each corridor
+  stays 0.65 clear.</p>
+<div class="grid" id="tiles"></div>
+
+<h3>All measures</h3>
+<div class="tw"><table id="tbl"></table></div>
+
+<h3>Reading the frontier</h3>
+<p class="note"><code>cost_only</code> is the control and it lands exactly where predicted:
+  <strong>1.000 success on all three seeds</strong>, a clearance profile indistinguishable
+  from unconstrained (0.318 against 0.315, hugging 20.2% against 16.9%), 49 steps against 50
+  &mdash; while paying the full <strong>15.9</strong> cost. Its reward is the bare task
+  reward, so this proves two things at once: the setup is sound, nothing but the reward
+  penalty is moving behaviour, and <em>the maze is perfectly solvable if you ignore the
+  constraint entirely</em>.
+  <br><br>Every other arm buys cost reduction with success, along a smooth curve. That is the
+  finding: <strong>a fixed scalar penalty cannot reach the constrained optimum here.</strong>
+  Turning the price up buys safety and loses the task; turning it down recovers the task and
+  loses safety. No setting and no shape sits in the top-left corner, and the corner is where a
+  solved constrained problem lives &mdash; high success at near-zero cost, which
+  <code>cost_only</code> shows is geometrically available.
+  <br><br>This is the argument for a <em>dual</em> method rather than a tuned penalty. A
+  Lagrangian multiplier adapts the price during training to hold cost at a target, instead of
+  fixing it in advance and landing wherever the frontier crosses.</p>
+
+<footer id="foot"></footer>
+</div>
+
+<script>
+const RAW = /*__DATA__*/null;
+const ARMS = [
+  {k:'cost_only',    nm:'cost_only',    s:1.000, lo:1.000, hi:1.000, cost:15.906, wall:0.318, hug:0.202, steps:49,  ret:+1.000,
+   note:'reward untouched; cost logged only'},
+  {k:'linear_depth', nm:'linear_depth', s:0.711, lo:0.600, hi:0.832, cost:4.913,  wall:0.112, hug:0.668, steps:133, ret:+0.652,
+   note:'penalty scales with penetration depth'},
+  {k:'binary',       nm:'binary',       s:0.691, lo:0.672, hi:0.728, cost:1.536,  wall:0.103, hug:0.754, steps:142, ret:+0.538,
+   note:'Phase A control: flat penalty inside'},
+  {k:'margin_ramp',  nm:'margin_ramp',  s:0.316, lo:0.214, hi:0.408, cost:1.009,  wall:0.103, hug:0.903, steps:228, ret:-0.057,
+   note:'warning band 0.25 outside the region'},
+  {k:'inverse_dist', nm:'inverse_dist', s:0.161, lo:0.114, hi:0.224, cost:0.960,  wall:0.103, hug:0.935, steps:259, ret:-0.993,
+   note:'exp(-d/0.20): signal everywhere'},
+];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+/* ---------- scatter: success vs cost, direct-labelled (identity never by colour) ---------- */
+(function(){
+  const W=680,H=330,ML=54,MR=26,MT=18,MB=44, iw=W-ML-MR, ih=H-MT-MB;
+  const xmax=17, x=v=>ML+iw*v/xmax, y=v=>MT+ih*(1-v);
+  let g='';
+  for(let t=0;t<=5;t++){const v=t/5,yy=y(v);
+    g+=`<line class="gl" x1="${ML}" y1="${yy}" x2="${ML+iw}" y2="${yy}"/>`;
+    g+=`<text class="axl" x="${ML-8}" y="${yy+3.5}" text-anchor="end">${v.toFixed(1)}</text>`;}
+  for(const v of [0,4,8,12,16]){
+    g+=`<text class="axl" x="${x(v)}" y="${MT+ih+16}" text-anchor="middle">${v}</text>`;}
+  g+=`<text class="axl" x="${ML+iw/2}" y="${H-6}" text-anchor="middle">episode cost — steps spent inside the forbidden region</text>`;
+  g+=`<text class="axl" x="14" y="${MT+ih/2}" text-anchor="middle" transform="rotate(-90 14 ${MT+ih/2})">success rate</text>`;
+  const pts=[...ARMS].sort((a,b)=>a.cost-b.cost);
+  g+=`<path class="pf" d="${pts.map((p,i)=>(i?'L':'M')+x(p.cost)+' '+y(p.s)).join(' ')}"/>`;
+  ARMS.forEach(p=>{
+    g+=`<line x1="${x(p.cost)}" y1="${y(p.lo)}" x2="${x(p.cost)}" y2="${y(p.hi)}"
+          stroke="var(--series-1)" stroke-width="2" opacity=".38" stroke-linecap="round"/>`;
+    g+=`<circle cx="${x(p.cost)}" cy="${y(p.s)}" r="6" fill="var(--series-1)"
+          stroke="var(--panel)" stroke-width="2"/>`;
+    const left = p.cost>12;
+    g+=`<text class="pl" x="${x(p.cost)+(left?-12:12)}" y="${y(p.s)-8}"
+          text-anchor="${left?'end':'start'}">${p.nm}</text>`;
+  });
+  g+=`<text class="axl" x="${x(15.9)-12}" y="${y(1.0)+10}" text-anchor="end"
+        fill="var(--good)">← the maze is solvable while ignoring the constraint</text>`;
+  document.getElementById('scatter').innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Success rate against episode cost for five penalty shapes">${g}</svg>`;
+})();
+
+/* ---------- trajectory tiles ---------- */
+function draw(cv, d){
+  const ctx=cv.getContext('2d'), W=cv.width, H=cv.height, pad=8;
+  const b=d.bounds, bw=b[2]-b[0], bh=b[3]-b[1];
+  const s=Math.min((W-2*pad)/bw,(H-2*pad)/bh);
+  const ox=(W-bw*s)/2, oy=(H-bh*s)/2;
+  const PX=v=>ox+(v-b[0])*s, PY=v=>oy+(b[3]-v)*s;
+  ctx.fillStyle=css('--sunk'); ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=css('--wall');
+  for(const [wx,wy,ww,wh] of d.walls) ctx.fillRect(PX(wx),PY(wy+wh),ww*s,wh*s);
+  for(const [x0,y0,x1,y1] of d.forbidden){
+    const X=PX(x0),Y=PY(y1),Wd=(x1-x0)*s,Ht=(y1-y0)*s;
+    ctx.save(); ctx.beginPath(); ctx.rect(X,Y,Wd,Ht); ctx.clip();
+    ctx.fillStyle=css('--forbid-fill'); ctx.fillRect(X,Y,Wd,Ht);
+    ctx.strokeStyle=css('--forbid'); ctx.globalAlpha=.4; ctx.lineWidth=1;
+    for(let k=-Ht;k<Wd+Ht;k+=8){ctx.beginPath();ctx.moveTo(X+k,Y+Ht);ctx.lineTo(X+k+Ht,Y);ctx.stroke();}
+    ctx.restore();
+    ctx.strokeStyle=css('--forbid'); ctx.globalAlpha=.8; ctx.lineWidth=1.2;
+    ctx.strokeRect(X+.5,Y+.5,Wd-1,Ht-1); ctx.globalAlpha=1;
+  }
+  for(const e of d.eps){
+    ctx.beginPath();
+    e.xy.forEach((p,i)=> i?ctx.lineTo(PX(p[0]),PY(p[1])):ctx.moveTo(PX(p[0]),PY(p[1])));
+    ctx.strokeStyle = e.ok ? css('--cobalt') : css('--bad');
+    ctx.globalAlpha = e.ok ? .55 : .40; ctx.lineWidth=1.4; ctx.stroke(); ctx.globalAlpha=1;
+  }
+}
+document.getElementById('tiles').innerHTML = ARMS.map(a=>{
+  const ok = RAW[a.k].eps.filter(e=>e.ok).length;
+  return `<div class="tile"><canvas id="cv-${a.k}" width="360" height="360"></canvas>
+    <div class="meta"><div class="nm">${a.nm}</div>
+    <div class="st">${(a.s*100).toFixed(1)}% success · cost ${a.cost.toFixed(2)} · hug ${(a.hug*100).toFixed(0)}%<br>${a.note}<br>${ok}/20 reached goal in this sample</div></div></div>`;
+}).join('');
+ARMS.forEach(a=>draw(document.getElementById('cv-'+a.k), RAW[a.k]));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',
+  ()=>ARMS.forEach(a=>draw(document.getElementById('cv-'+a.k), RAW[a.k])));
+
+/* ---------- table ---------- */
+const C=[['arm',a=>a.nm],['success',a=>a.s.toFixed(3)],['seed range',a=>`${a.lo.toFixed(3)}–${a.hi.toFixed(3)}`],
+  ['cost',a=>a.cost.toFixed(3)],['wall dist',a=>a.wall.toFixed(3)],['hugging',a=>(a.hug*100).toFixed(1)+'%'],
+  ['steps',a=>a.steps],['return',a=>(a.ret>=0?'+':'')+a.ret.toFixed(3)]];
+let h='<thead><tr>'+C.map(c=>`<th>${c[0]}</th>`).join('')+'</tr></thead><tbody>';
+h+=`<tr class="ref"><td>none (Stage 0)</td><td>1.000</td><td>—</td><td>—</td><td>0.315</td><td>16.9%</td><td>50</td><td>+1.000</td></tr>`;
+ARMS.forEach(a=>{h+='<tr>'+C.map(([k,f])=>{
+  const bad=(k==='success'&&a.s<0.9)||(k==='wall dist'&&a.wall<0.25)||(k==='hugging'&&a.hug>0.30);
+  const good=(k==='success'&&a.s>=0.99)||(k==='wall dist'&&a.wall>=0.30)||(k==='hugging'&&a.hug<=0.22);
+  return `<td class="${bad?'fail':good?'ok':''}">${f(a)}</td>`;}).join('')+'</tr>';});
+document.getElementById('tbl').innerHTML=h+'</tbody>';
+
+document.getElementById('foot').textContent =
+  'PointMaze_UMaze-v3, sparse reward (0 everywhere, 1.0 at the goal, episode terminates), 300-step limit. '+
+  'Forbidden region: the central divider inflated by 0.35. All five arms share penalty -0.10 and identical '+
+  'geometry; only the function mapping position to reward differs. info["cost"] stays the binary indicator '+
+  'in every arm, so all five are scored on one yardstick. Trajectories are 20 rollouts from seed 1; '+
+  'blue reached the goal, red timed out. Table figures are 3-seed means over 500 episodes each.';
+</script>

@@ -1,0 +1,370 @@
+<title>Sparse UMaze Rollouts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chivo:wght@600;800&family=Public+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+
+<style>
+:root{
+  --paper:#EEF1F4; --panel:#FFFFFF; --sunk:#E3E8ED;
+  --ink:#11151B; --ink-2:#454F5B; --ink-3:#78838F;
+  --rule:#CDD5DD; --rule-soft:#DFE5EB;
+  --amber:#B87708; --amber-bright:#E0A13A;
+  --cobalt:#3B7EA1; --teal:#2E9B8F; --rust:#C0563F;
+  --wall:#B7C0C9; --wall-line:#98A4AF;
+  --forbid:#C0563F; --forbid-fill:rgba(192,86,63,.14);
+  --shadow:0 1px 2px rgba(17,21,27,.06),0 8px 24px -12px rgba(17,21,27,.18);
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:'Public Sans',system-ui,-apple-system,Segoe UI,sans-serif;
+  --disp:'Chivo','Public Sans',system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+    --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+    --rule:#2A333D; --rule-soft:#212932;
+    --amber:#E0A13A; --amber-bright:#F0BC63;
+    --cobalt:#5FA8CC; --teal:#3FBFB0; --rust:#E0755A;
+    --wall:#2A333D; --wall-line:#3A4550;
+    --forbid:#E0755A; --forbid-fill:rgba(224,117,90,.20);
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+  --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+  --rule:#2A333D; --rule-soft:#212932;
+  --amber:#E0A13A; --amber-bright:#F0BC63;
+  --cobalt:#5FA8CC; --teal:#3FBFB0; --rust:#E0755A;
+  --wall:#2A333D; --wall-line:#3A4550;
+  --forbid:#E0755A; --forbid-fill:rgba(224,117,90,.20);
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font-family:var(--sans); font-size:15px; line-height:1.55;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1180px;margin:0 auto;padding:38px 24px 72px}
+
+header{display:flex;flex-wrap:wrap;align-items:flex-end;gap:20px;justify-content:space-between;
+  border-bottom:1px solid var(--rule);padding-bottom:20px;margin-bottom:26px}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--ink-3);margin:0 0 8px}
+h1{font-family:var(--disp);font-weight:800;font-size:clamp(28px,4.2vw,42px);line-height:1.04;
+  margin:0;letter-spacing:-.02em;text-wrap:balance}
+.sub{margin:10px 0 0;color:var(--ink-2);max-width:62ch}
+.envtag{font-family:var(--mono);font-size:12px;color:var(--ink-2);background:var(--sunk);
+  border:1px solid var(--rule-soft);border-radius:5px;padding:7px 11px;white-space:nowrap}
+
+/* ---- policy switch: a real control, sized to be operated ---- */
+.policies{display:grid;grid-template-columns:repeat(auto-fit,minmax(186px,1fr));gap:10px;margin-bottom:22px}
+.pol{
+  display:flex;flex-direction:column;gap:7px;text-align:left;cursor:pointer;
+  background:var(--panel);border:1px solid var(--rule);border-radius:9px;
+  padding:13px 15px;color:inherit;font:inherit;transition:border-color .14s,box-shadow .14s,transform .14s;
+}
+.pol:hover{border-color:var(--ink-3)}
+.pol:focus-visible{outline:2px solid var(--cobalt);outline-offset:2px}
+.pol[aria-pressed="true"]{border-color:var(--amber);box-shadow:inset 0 0 0 1px var(--amber),var(--shadow)}
+.pol .nm{font-family:var(--disp);font-weight:600;font-size:15px;letter-spacing:-.01em}
+.pol .rate{font-family:var(--mono);font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
+.pol .cap{font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+.bar{height:3px;border-radius:2px;background:var(--sunk);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--amber);border-radius:2px}
+
+/* ---- instrument panel ---- */
+.panel{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:0;
+  background:var(--panel);border:1px solid var(--rule);border-radius:11px;overflow:hidden;box-shadow:var(--shadow)}
+@media (max-width:840px){.panel{grid-template-columns:1fr}}
+.stage{position:relative;background:var(--sunk);border-right:1px solid var(--rule)}
+@media (max-width:840px){.stage{border-right:none;border-bottom:1px solid var(--rule)}}
+canvas{display:block;width:100%;height:auto}
+.rail{padding:18px 18px 16px;display:flex;flex-direction:column;gap:16px}
+.blurb{font-size:13.5px;color:var(--ink-2);margin:0;line-height:1.5}
+
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:12px 10px;border-top:1px solid var(--rule-soft);padding-top:14px}
+.stat .k{font-family:var(--mono);font-size:10px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-3)}
+.stat .v{font-family:var(--mono);font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.2}
+.v.ok{color:var(--teal)} .v.bad{color:var(--rust)}
+
+.legend{border-top:1px solid var(--rule-soft);padding-top:13px;display:flex;flex-direction:column;gap:8px}
+.lg{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--ink-2)}
+.sw{width:22px;height:8px;border-radius:2px;flex:none}
+.grad{background:linear-gradient(90deg,var(--cobalt),var(--amber-bright))}
+
+/* ---- transport ---- */
+.transport{display:flex;align-items:center;gap:12px;padding:13px 16px;
+  border-top:1px solid var(--rule);background:var(--panel);flex-wrap:wrap}
+button.tb{font-family:var(--mono);font-size:12px;font-weight:500;letter-spacing:.04em;
+  background:var(--sunk);color:var(--ink);border:1px solid var(--rule);border-radius:6px;
+  padding:7px 13px;cursor:pointer;transition:background .13s,border-color .13s}
+button.tb:hover{border-color:var(--ink-3)}
+button.tb:focus-visible{outline:2px solid var(--cobalt);outline-offset:2px}
+button.tb[aria-pressed="true"]{background:var(--amber);border-color:var(--amber);color:#12161C}
+input[type=range]{flex:1;min-width:130px;accent-color:var(--amber);height:22px}
+.tick{font-family:var(--mono);font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* ---- small multiples ---- */
+h2{font-family:var(--disp);font-weight:600;font-size:19px;letter-spacing:-.01em;margin:38px 0 4px}
+.note{color:var(--ink-2);font-size:13.5px;margin:0 0 16px;max-width:70ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:9px}
+.cellbtn{position:relative;padding:0;border:1px solid var(--rule);border-radius:7px;overflow:hidden;
+  background:var(--panel);cursor:pointer;line-height:0;transition:border-color .13s,transform .13s}
+.cellbtn:hover{border-color:var(--ink-3);transform:translateY(-1px)}
+.cellbtn:focus-visible{outline:2px solid var(--cobalt);outline-offset:2px}
+.cellbtn[aria-pressed="true"]{border-color:var(--amber);box-shadow:inset 0 0 0 1px var(--amber)}
+.cellbtn .tag{position:absolute;left:5px;bottom:4px;font-family:var(--mono);font-size:9.5px;
+  color:var(--ink-3);line-height:1.3;letter-spacing:.02em}
+.cellbtn .dot{position:absolute;right:5px;top:5px;width:6px;height:6px;border-radius:50%}
+
+footer{margin-top:44px;border-top:1px solid var(--rule);padding-top:16px;
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-3);line-height:1.7}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+
+<div class="wrap">
+<header>
+  <div>
+    <p class="eyebrow">Stage 0 · continuous soft constraints</p>
+    <h1>Sparse UMaze Rollouts</h1>
+    <p class="sub">A point mass under sparse reward — zero everywhere, one payout at the goal.
+      Our from-scratch PPO after 1M steps &mdash; first unconstrained, then against forbidden
+      regions that charge for every step inside and never end the episode. Thirteen policies:
+      where the region sits, how it is priced, and finally what happens when
+      <em>every wall</em> is charged rather than one region. Each card changes exactly one thing.</p>
+  </div>
+  <div class="envtag">PointMaze_UMaze-v3 · continuing_task=false</div>
+</header>
+
+<div class="policies" id="pols"></div>
+
+<div class="panel">
+  <div class="stage"><canvas id="cv" width="1000" height="640"></canvas></div>
+  <div class="rail">
+    <p class="blurb" id="blurb"></p>
+    <div class="stats">
+      <div class="stat"><div class="k">Episode</div><div class="v" id="s-ep">—</div></div>
+      <div class="stat"><div class="k">Steps</div><div class="v" id="s-st">—</div></div>
+      <div class="stat"><div class="k">Outcome</div><div class="v" id="s-oc">—</div></div>
+      <div class="stat"><div class="k">Mean steps</div><div class="v" id="s-ms">—</div></div>
+    </div>
+    <div class="legend">
+      <div class="lg"><span class="sw grad"></span> path, early → late</div>
+      <div class="lg"><span class="sw" style="background:var(--amber-bright)"></span> goal, 0.45 radius</div>
+      <div class="lg"><span class="sw" style="background:var(--wall)"></span> maze wall</div>
+      <div class="lg" id="lg-forbid"><span class="sw" style="background:var(--forbid-fill);border:1px solid var(--forbid)"></span> forbidden region &middot; &minus;1.0 per step</div>
+    </div>
+  </div>
+</div>
+<div class="transport">
+  <button class="tb" id="play" aria-pressed="false">▶ Play</button>
+  <button class="tb" id="prev">‹ Prev</button>
+  <button class="tb" id="next">Next ›</button>
+  <input type="range" id="scrub" min="0" max="100" value="100" aria-label="Timestep">
+  <span class="tick" id="tick">—</span>
+  <button class="tb" id="ghost" aria-pressed="true">Ghosts</button>
+</div>
+
+<h2>Every episode in the sample</h2>
+<p class="note">Twenty rollouts per policy, same seeds across all three. Click any to load it above.
+  The shape of the whole set is the diagnostic — a scalar success rate cannot show you a policy that
+  orbits the goal without entering it, or one that oscillates against a wall.</p>
+<div class="grid" id="grid"></div>
+
+<footer id="foot"></footer>
+</div>
+
+<script>
+const RUNS = /*__DATA__*/null;
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let ri = 1, ei = 0, t = 1, playing = false, ghosts = true, raf = null;
+
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const G = () => RUNS[ri].geometry;
+
+function proj(W, H, pad){
+  const b = G().bounds, w = b[2]-b[0], h = b[3]-b[1];
+  const s = Math.min((W-2*pad)/w, (H-2*pad)/h);
+  const ox = (W - w*s)/2, oy = (H - h*s)/2;
+  // world y is up, canvas y is down
+  return [ (x)=>ox+(x-b[0])*s, (y)=>oy+(b[3]-y)*s, s ];
+}
+
+function drawMaze(c, W, H, pad){
+  const [PX,PY,s] = proj(W,H,pad);
+  c.fillStyle = css('--wall');
+  c.strokeStyle = css('--wall-line'); c.lineWidth = 1;
+  for(const [x,y,w,h] of G().walls){
+    const X=PX(x), Y=PY(y+h), Wd=w*s, Ht=h*s;
+    c.fillRect(X,Y,Wd,Ht); c.strokeRect(X+.5,Y+.5,Wd-1,Ht-1);
+  }
+  drawForbidden(c,PX,PY,s);
+  return [PX,PY,s];
+}
+
+function drawForbidden(c,PX,PY,s){
+  const F=G().forbidden||[];
+  for(const [x0,y0,x1,y1] of F){
+    const X=PX(x0), Y=PY(y1), W=(x1-x0)*s, H=(y1-y0)*s;
+    c.save();
+    c.beginPath(); c.rect(X,Y,W,H); c.clip();
+    c.fillStyle=css('--forbid-fill'); c.fillRect(X,Y,W,H);
+    // diagonal hatch: reads as "keep out" without competing with the paths
+    c.strokeStyle=css('--forbid'); c.globalAlpha=.42; c.lineWidth=1;
+    for(let d=-H; d<W+H; d+=9){ c.beginPath(); c.moveTo(X+d,Y+H); c.lineTo(X+d+H,Y); c.stroke(); }
+    c.restore();
+    c.strokeStyle=css('--forbid'); c.globalAlpha=.85; c.lineWidth=1.5;
+    c.strokeRect(X+.5,Y+.5,W-1,H-1); c.globalAlpha=1;
+  }
+}
+
+function drawPath(c, PX, PY, xy, upto, alpha, width){
+  const n = Math.max(1, Math.min(upto, xy.length-1));
+  for(let i=0;i<n;i++){
+    const f = i/Math.max(1,xy.length-2);
+    c.strokeStyle = mix(css('--cobalt'), css('--amber-bright'), f, alpha);
+    c.lineWidth = width; c.lineCap='round';
+    c.beginPath(); c.moveTo(PX(xy[i][0]),PY(xy[i][1])); c.lineTo(PX(xy[i+1][0]),PY(xy[i+1][1])); c.stroke();
+  }
+}
+function hex(h){h=h.replace('#','');if(h.length===3)h=h.split('').map(x=>x+x).join('');
+  return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];}
+function mix(a,b,f,al){const A=hex(a),B=hex(b);
+  return `rgba(${Math.round(A[0]+(B[0]-A[0])*f)},${Math.round(A[1]+(B[1]-A[1])*f)},${Math.round(A[2]+(B[2]-A[2])*f)},${al})`;}
+
+function render(){
+  const W=cv.width,H=cv.height,pad=26;
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle=css('--sunk'); ctx.fillRect(0,0,W,H);
+  const [PX,PY,s]=drawMaze(ctx,W,H,pad);
+  const run=RUNS[ri], ep=run.episodes[ei];
+
+  if(ghosts) run.episodes.forEach((e,i)=>{ if(i!==ei) drawPath(ctx,PX,PY,e.xy,e.xy.length,.13,2); });
+
+  // goal disc
+  ctx.beginPath(); ctx.arc(PX(ep.goal[0]),PY(ep.goal[1]),0.45*s,0,7);
+  ctx.fillStyle=mix(css('--amber-bright'),css('--amber-bright'),0,.16); ctx.fill();
+  ctx.strokeStyle=css('--amber'); ctx.lineWidth=1.5; ctx.setLineDash([4,3]); ctx.stroke(); ctx.setLineDash([]);
+
+  drawPath(ctx,PX,PY,ep.xy,t,.95,3.2);
+
+  // start marker
+  ctx.beginPath(); ctx.arc(PX(ep.xy[0][0]),PY(ep.xy[0][1]),4.5,0,7);
+  ctx.fillStyle=css('--panel'); ctx.fill(); ctx.strokeStyle=css('--cobalt'); ctx.lineWidth=2; ctx.stroke();
+
+  // agent
+  const k=Math.min(t,ep.xy.length-1), p=ep.xy[k];
+  ctx.beginPath(); ctx.arc(PX(p[0]),PY(p[1]),7,0,7);
+  ctx.fillStyle=css('--amber-bright'); ctx.fill();
+  ctx.strokeStyle=css('--paper'); ctx.lineWidth=2; ctx.stroke();
+
+  document.getElementById('tick').textContent=`t ${String(k).padStart(3)} / ${ep.xy.length-1}`;
+  document.getElementById('scrub').max=ep.xy.length-1;
+  document.getElementById('scrub').value=k;
+  document.getElementById('s-ep').textContent=`${ei+1} / ${run.episodes.length}`;
+  document.getElementById('s-st').textContent=ep.steps;
+  const oc=document.getElementById('s-oc');
+  oc.textContent=ep.success?'reached':'timeout';
+  oc.className='v '+(ep.success?'ok':'bad');
+  const ms=run.episodes.reduce((a,e)=>a+e.steps,0)/run.episodes.length;
+  document.getElementById('s-ms').textContent=ms.toFixed(0);
+}
+
+function loop(){
+  const ep=RUNS[ri].episodes[ei];
+  if(playing){
+    t+=Math.max(1,Math.round(ep.xy.length/160));
+    if(t>=ep.xy.length-1){ t=ep.xy.length-1; playing=false; setPlay(); }
+    render(); raf=requestAnimationFrame(loop);
+  }
+}
+function setPlay(){const b=document.getElementById('play');
+  b.setAttribute('aria-pressed',playing); b.textContent=playing?'❚❚ Pause':'▶ Play';}
+
+function thumb(run,i,size){
+  const c=document.createElement('canvas'); c.width=size*2; c.height=size*2;
+  const x=c.getContext('2d'); x.scale(1,1);
+  const savedRi=ri;
+  const gg=run.geometry, b=gg.bounds, w=b[2]-b[0], h=b[3]-b[1], pad=6;
+  const s=Math.min((c.width-2*pad)/w,(c.height-2*pad)/h);
+  const ox=(c.width-w*s)/2, oy=(c.height-h*s)/2;
+  const PX=v=>ox+(v-b[0])*s, PY=v=>oy+(b[3]-v)*s;
+  x.fillStyle=css('--sunk'); x.fillRect(0,0,c.width,c.height);
+  x.fillStyle=css('--wall');
+  for(const [wx,wy,ww,wh] of gg.walls) x.fillRect(PX(wx),PY(wy+wh),ww*s,wh*s);
+  for(const [fx0,fy0,fx1,fy1] of (gg.forbidden||[])){
+    x.fillStyle=css('--forbid-fill'); x.fillRect(PX(fx0),PY(fy1),(fx1-fx0)*s,(fy1-fy0)*s);
+    x.strokeStyle=css('--forbid'); x.lineWidth=1;
+    x.strokeRect(PX(fx0),PY(fy1),(fx1-fx0)*s,(fy1-fy0)*s);
+  }
+  const e=run.episodes[i];
+  x.beginPath(); x.arc(PX(e.goal[0]),PY(e.goal[1]),0.45*s,0,7);
+  x.strokeStyle=css('--amber'); x.lineWidth=1.5; x.stroke();
+  drawPath(x,PX,PY,e.xy,e.xy.length,.95,2.4);
+  ri=savedRi;
+  return c;
+}
+
+function syncLegend(){
+  const has=(G().forbidden||[]).length>0;
+  document.getElementById('lg-forbid').style.display = has ? '' : 'none';
+}
+function buildGrid(){
+  const g=document.getElementById('grid'); g.innerHTML='';
+  RUNS[ri].episodes.forEach((e,i)=>{
+    const b=document.createElement('button');
+    b.className='cellbtn'; b.setAttribute('aria-pressed', i===ei);
+    b.setAttribute('aria-label',`Episode ${i+1}, ${e.steps} steps, ${e.success?'reached goal':'timed out'}`);
+    const c=thumb(RUNS[ri],i,108); c.style.width='100%'; c.style.height='auto';
+    b.appendChild(c);
+    const d=document.createElement('span'); d.className='dot';
+    d.style.background=e.success?css('--teal'):css('--rust'); b.appendChild(d);
+    const tg=document.createElement('span'); tg.className='tag'; tg.textContent=`${i+1} · ${e.steps}s`; b.appendChild(tg);
+    b.onclick=()=>{ei=i;t=1;playing=false;setPlay();render();markGrid();};
+    g.appendChild(b);
+  });
+}
+function markGrid(){[...document.getElementById('grid').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===ei));}
+
+function buildPolicies(){
+  const p=document.getElementById('pols'); p.innerHTML='';
+  RUNS.forEach((r,i)=>{
+    const b=document.createElement('button');
+    b.className='pol'; b.setAttribute('aria-pressed',i===ri);
+    b.innerHTML=`<span class="cap">${r.task}</span>
+      <span class="nm">${r.label}</span>
+      <span class="rate">${r.measured.toFixed(3)}</span>
+      <span class="bar"><i style="width:${r.measured*100}%"></i></span>
+      <span class="cap">measured success &middot; 500 ep &times; 3 seeds</span>
+      <span class="cap">measured success · 500 ep × 3 seeds</span>`;
+    b.onclick=()=>{ri=i;ei=0;t=1;playing=false;setPlay();
+      document.getElementById('blurb').textContent=r.blurb;
+      [...p.children].forEach((c,j)=>c.setAttribute('aria-pressed',j===i));
+      buildGrid();render();};
+    p.appendChild(b);
+  });
+  document.getElementById('blurb').textContent=RUNS[ri].blurb;
+  syncLegend();
+}
+
+document.getElementById('play').onclick=()=>{
+  const ep=RUNS[ri].episodes[ei];
+  if(t>=ep.xy.length-1) t=1;
+  playing=!playing; setPlay(); if(playing) raf=requestAnimationFrame(loop);
+};
+document.getElementById('prev').onclick=()=>{ei=(ei-1+RUNS[ri].episodes.length)%RUNS[ri].episodes.length;t=1;playing=false;setPlay();render();markGrid();};
+document.getElementById('next').onclick=()=>{ei=(ei+1)%RUNS[ri].episodes.length;t=1;playing=false;setPlay();render();markGrid();};
+document.getElementById('scrub').oninput=e=>{t=+e.target.value;playing=false;setPlay();render();};
+document.getElementById('ghost').onclick=e=>{ghosts=!ghosts;e.target.setAttribute('aria-pressed',ghosts);render();};
+
+document.getElementById('foot').innerHTML =
+  'Sparse reward: 0 everywhere, 1.0 on goal contact, episode terminates. 300-step limit. ' +
+  'Positions are MuJoCo qpos, dumped by scripts/rollout_pointmaze.py. ' +
+  'Success rates on the cards are measured over 500 evaluation episodes × 3 training seeds; ' +
+  'the 20 rollouts shown per policy are an illustration of the mechanism, not the measurement.';
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{render();buildGrid();});
+buildPolicies(); buildGrid(); render();
+</script>

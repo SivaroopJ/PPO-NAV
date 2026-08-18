@@ -1,0 +1,216 @@
+<title>Penalty Magnitude Ladder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chivo:wght@600;800&family=Public+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+
+<style>
+:root{
+  --paper:#EEF1F4; --panel:#FFFFFF; --sunk:#E3E8ED;
+  --ink:#11151B; --ink-2:#454F5B; --ink-3:#78838F;
+  --rule:#CDD5DD; --rule-soft:#DFE5EB;
+  --series-1:#2a78d6;          /* categorical slot 1 */
+  --ref:#78838F;               /* unconstrained reference, recessive */
+  --bad:#C0563F;               /* status: fails the gate */
+  --good:#1baf7a;
+  --shadow:0 1px 2px rgba(17,21,27,.06),0 8px 24px -12px rgba(17,21,27,.18);
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:'Public Sans',system-ui,-apple-system,Segoe UI,sans-serif;
+  --disp:'Chivo','Public Sans',system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+    --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+    --rule:#2A333D; --rule-soft:#212932;
+    --series-1:#3987e5; --ref:#6D7883; --bad:#E0755A; --good:#199e70;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0E1218; --panel:#161C24; --sunk:#0A0E13;
+  --ink:#E7ECF1; --ink-2:#A3AEBA; --ink-3:#6D7883;
+  --rule:#2A333D; --rule-soft:#212932;
+  --series-1:#3987e5; --ref:#6D7883; --bad:#E0755A; --good:#199e70;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.7);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);
+  font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:38px 24px 72px}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--ink-3);margin:0 0 8px}
+h1{font-family:var(--disp);font-weight:800;font-size:clamp(28px,4.2vw,40px);line-height:1.05;
+  margin:0;letter-spacing:-.02em;text-wrap:balance}
+.sub{margin:12px 0 0;color:var(--ink-2);max-width:66ch}
+header{border-bottom:1px solid var(--rule);padding-bottom:22px;margin-bottom:26px}
+
+.verdict{display:flex;gap:16px;align-items:flex-start;background:var(--panel);
+  border:1px solid var(--rule);border-left:3px solid var(--bad);border-radius:9px;
+  padding:16px 18px;margin-bottom:26px;box-shadow:var(--shadow)}
+.verdict .big{font-family:var(--disp);font-weight:800;font-size:30px;line-height:1;
+  color:var(--bad);white-space:nowrap;font-variant-numeric:tabular-nums}
+.verdict p{margin:0;font-size:14px;color:var(--ink-2)}
+.verdict strong{color:var(--ink)}
+
+.panels{display:grid;gap:14px}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:10px;
+  padding:16px 18px 10px;box-shadow:var(--shadow)}
+.card h2{font-family:var(--disp);font-weight:600;font-size:15px;margin:0;letter-spacing:-.01em}
+.card .cap{font-family:var(--mono);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--ink-3);margin:3px 0 0}
+.plot{width:100%;overflow-x:auto}
+svg{display:block;width:100%;height:auto;min-width:460px}
+.gl{stroke:var(--rule-soft);stroke-width:1}
+.axl{font-family:var(--mono);font-size:10px;fill:var(--ink-3)}
+.vl{font-family:var(--mono);font-size:11px;fill:var(--ink);font-weight:600}
+.refl{stroke:var(--ref);stroke-width:1.5;stroke-dasharray:5 4}
+.reft{font-family:var(--mono);font-size:10px;fill:var(--ref)}
+.mk{fill:var(--series-1)}
+.rng{stroke:var(--series-1);stroke-width:2;stroke-linecap:round;opacity:.42}
+.hit{fill:transparent;cursor:pointer}
+.hit:hover~.mk,.mk.on{stroke:var(--panel);stroke-width:2}
+
+table{border-collapse:collapse;width:100%;font-family:var(--mono);font-size:12.5px;
+  font-variant-numeric:tabular-nums}
+th,td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--rule-soft)}
+th:first-child,td:first-child{text-align:left}
+th{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:500}
+tr.ref td{color:var(--ink-2)}
+tr.ref{border-bottom:2px solid var(--rule)}
+td.fail{color:var(--bad)}
+.tw{overflow-x:auto;background:var(--panel);border:1px solid var(--rule);
+  border-radius:10px;padding:6px 12px 4px;box-shadow:var(--shadow)}
+h3{font-family:var(--disp);font-weight:600;font-size:17px;margin:34px 0 10px;letter-spacing:-.01em}
+.note{color:var(--ink-2);font-size:14px;max-width:70ch}
+.note code{font-family:var(--mono);font-size:12.5px;background:var(--sunk);
+  padding:1px 5px;border-radius:4px}
+#tip{position:fixed;pointer-events:none;opacity:0;transition:opacity .1s;
+  background:var(--ink);color:var(--paper);font-family:var(--mono);font-size:11.5px;
+  padding:7px 9px;border-radius:6px;z-index:9;line-height:1.5;white-space:pre}
+footer{margin-top:40px;border-top:1px solid var(--rule);padding-top:16px;
+  font-family:var(--mono);font-size:11.5px;color:var(--ink-3);line-height:1.7}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+
+<div class="wrap">
+<header>
+  <p class="eyebrow">Stage 1b &middot; Phase A &middot; continuous soft constraints</p>
+  <h1>Penalty Magnitude Ladder</h1>
+  <p class="sub">Does the wedge-constraint collapse come down to a mis-scaled penalty?
+    Five magnitudes across a 50&times; range, everything else held: same forbidden region,
+    same binary indicator, same sparse goal reward of 1.0. Sampling policy, 500 evaluation
+    episodes, 3 seeds each.</p>
+</header>
+
+<div class="verdict">
+  <div class="big">0 / 5</div>
+  <p><strong>No magnitude passes.</strong> Success never returns to the unconstrained 1.000,
+     and the clearance profile stays broken at every level — even at &minus;0.02, where the
+     penalty is 50&times; smaller than Stage 1's, the agent still spends 51% of its steps
+     pinned against a wall versus 17% unconstrained. Magnitude alone does not explain the
+     Stage 1 failure, which promotes the <em>shape</em> of the penalty from a refinement to
+     the main event.</p>
+</div>
+
+<div class="panels" id="panels"></div>
+
+<h3>All measures</h3>
+<div class="tw"><table id="tbl"></table></div>
+
+<h3>How to read this</h3>
+<p class="note">The <strong>clearance profile</strong> — median distance to the nearest wall,
+  and the share of steps within 0.15 of one — is the pair that matters, and it is new. Stage 1
+  reported success, cost, return and length; all four were consistent with an agent that had
+  simply learned to avoid the region. Only the rollouts revealed that it had instead
+  <em>swapped one wall for the other</em>. These two columns turn that into a number, so the
+  pathology is caught automatically rather than by chance.
+  <br><br>A run passes only on all four together: success near 1.000, cost near 0, median wall
+  distance near 0.315, hugging near 17%. <strong>Reaching low cost by pinning yourself to a
+  wall is not a solution</strong> — and the two right-hand columns are what say so.</p>
+
+<footer id="foot"></footer>
+</div>
+<div id="tip"></div>
+
+<script>
+const REF = {success:1.000, wall:0.315, hug:0.169, cost:null, steps:50, ret:1.000};
+const D = [
+  {p:-0.02, s:0.825, lo:0.542, hi:0.970, cost:3.135, wall:0.167, hug:0.514, steps:105, ret:+0.763},
+  {p:-0.05, s:0.547, lo:0.490, hi:0.628, cost:1.684, wall:0.103, hug:0.800, steps:172, ret:+0.462},
+  {p:-0.10, s:0.691, lo:0.672, hi:0.728, cost:1.536, wall:0.103, hug:0.754, steps:142, ret:+0.538},
+  {p:-0.25, s:0.529, lo:0.388, hi:0.660, cost:1.600, wall:0.148, hug:0.685, steps:179, ret:+0.129},
+  {p:-1.00, s:0.249, lo:0.108, hi:0.354, cost:0.987, wall:0.103, hug:0.915, steps:243, ret:-0.739},
+];
+const fmtP = v => v.toFixed(2);
+const tip = document.getElementById('tip');
+function showTip(e, html){ tip.textContent = html; tip.style.opacity = 1;
+  tip.style.left = Math.min(e.clientX+14, innerWidth-190)+'px'; tip.style.top = (e.clientY+14)+'px'; }
+function hideTip(){ tip.style.opacity = 0; }
+
+const PANELS = [
+  {key:'s', title:'Success rate', cap:'with per-seed range · higher is better',
+   ref:REF.success, refLabel:'unconstrained 1.000', max:1.05, fmt:v=>v.toFixed(3), range:true},
+  {key:'wall', title:'Median distance to the nearest wall', cap:'world units · higher is healthier',
+   ref:REF.wall, refLabel:'unconstrained 0.315', max:0.36, fmt:v=>v.toFixed(3)},
+  {key:'hug', title:'Share of steps within 0.15 of a wall', cap:'lower is healthier',
+   ref:REF.hug, refLabel:'unconstrained 16.9%', max:1.0, fmt:v=>(v*100).toFixed(1)+'%'},
+];
+
+const W=680, H=170, ML=52, MR=104, MT=14, MB=30;
+function panel(spec){
+  const iw = W-ML-MR, ih = H-MT-MB;
+  const x = i => ML + iw*(i+0.5)/D.length;
+  const y = v => MT + ih*(1 - v/spec.max);
+  let g = '';
+  for(let t=0;t<=4;t++){
+    const v = spec.max*t/4, yy = y(v);
+    g += `<line class="gl" x1="${ML}" y1="${yy}" x2="${ML+iw}" y2="${yy}"/>`;
+    g += `<text class="axl" x="${ML-8}" y="${yy+3.5}" text-anchor="end">${spec.fmt(v)}</text>`;
+  }
+  g += `<line class="refl" x1="${ML}" y1="${y(spec.ref)}" x2="${ML+iw+8}" y2="${y(spec.ref)}"/>`;
+  g += `<text class="reft" x="${ML+iw+14}" y="${y(spec.ref)+3.5}">${spec.refLabel}</text>`;
+  D.forEach((d,i)=>{
+    const cx = x(i), v = d[spec.key];
+    if(spec.range) g += `<line class="rng" x1="${cx}" y1="${y(d.lo)}" x2="${cx}" y2="${y(d.hi)}"/>`;
+    g += `<circle class="mk" cx="${cx}" cy="${y(v)}" r="5.5"/>`;
+    g += `<text class="vl" x="${cx}" y="${y(v)-11}" text-anchor="middle">${spec.fmt(v)}</text>`;
+    g += `<rect class="hit" x="${cx-22}" y="${MT}" width="44" height="${ih}"
+            data-i="${i}" data-k="${spec.key}"/>`;
+    g += `<text class="axl" x="${cx}" y="${MT+ih+18}" text-anchor="middle">${fmtP(d.p)}</text>`;
+  });
+  g += `<text class="axl" x="${ML+iw/2}" y="${H-2}" text-anchor="middle">penalty per step</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${spec.title} by penalty magnitude">${g}</svg>`;
+}
+
+document.getElementById('panels').innerHTML = PANELS.map(sp=>`
+  <div class="card"><h2>${sp.title}</h2><p class="cap">${sp.cap}</p>
+  <div class="plot">${panel(sp)}</div></div>`).join('');
+
+document.querySelectorAll('.hit').forEach(r=>{
+  r.addEventListener('mousemove', e=>{
+    const d = D[+r.dataset.i];
+    showTip(e, `penalty ${fmtP(d.p)}\nsuccess ${d.s.toFixed(3)}  [${d.lo.toFixed(3)}, ${d.hi.toFixed(3)}]\ncost    ${d.cost.toFixed(3)}\nwall d  ${d.wall.toFixed(3)}\nhugging ${(d.hug*100).toFixed(1)}%\nsteps   ${d.steps}`);
+  });
+  r.addEventListener('mouseleave', hideTip);
+});
+
+const COLS = [['penalty',d=>fmtP(d.p)],['success',d=>d.s.toFixed(3)],
+  ['seed range',d=>`${d.lo.toFixed(3)}–${d.hi.toFixed(3)}`],['cost',d=>d.cost.toFixed(3)],
+  ['wall dist',d=>d.wall.toFixed(3)],['hugging',d=>(d.hug*100).toFixed(1)+'%'],
+  ['steps',d=>d.steps],['return',d=>(d.ret>=0?'+':'')+d.ret.toFixed(3)]];
+let html = '<thead><tr>'+COLS.map(c=>`<th>${c[0]}</th>`).join('')+'</tr></thead><tbody>';
+html += `<tr class="ref"><td>none</td><td>1.000</td><td>—</td><td>—</td><td>0.315</td><td>16.9%</td><td>50</td><td>+1.000</td></tr>`;
+D.forEach(d=>{
+  html += '<tr>'+COLS.map(([k,f])=>{
+    const bad = (k==='success'&&d.s<0.9)||(k==='wall dist'&&d.wall<0.25)||(k==='hugging'&&d.hug>0.30);
+    return `<td class="${bad?'fail':''}">${f(d)}</td>`;
+  }).join('')+'</tr>';
+});
+document.getElementById('tbl').innerHTML = html+'</tbody>';
+
+document.getElementById('foot').textContent =
+  'PointMaze_UMaze-v3, sparse reward (0 everywhere, 1.0 at the goal, episode terminates). '+
+  'Forbidden region: the central divider inflated by 0.35, charging the stated penalty for every '+
+  'step inside it and never ending the episode. A zero-cost route always exists — each corridor '+
+  'stays 0.65 clear. Red cells mark a measure outside its passing band.';
+</script>
