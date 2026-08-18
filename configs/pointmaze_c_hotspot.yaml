@@ -1,0 +1,58 @@
+# STAGE 1 of MD_files/week2/PLAN_CONTINUOUS_CONSTRAINTS.md -- the constraint layer.
+#
+# Exactly ONE thing changes against configs/pointmaze_sparse.yaml (Stage 0,
+# measured at 1.000 success / 1.22x optimal path): a forbidden region is added.
+# penalty_only, fixed geometry, penalty -1.0. No shaping, no curriculum, no
+# count bonus -- those are Stage 3. Reward scale stays 1.0 -- that is Stage 2.
+#
+# WHY A SUB-CELL BOX AND NOT A WHOLE CELL
+# Measured: PointMaze_UMaze-v3's seven free cells form a PATH graph, with (1,1)
+# and (3,1) the only degree-1 endpoints. Forbidding any whole interior cell
+# DISCONNECTS the maze. A fractional box blocks part of the corridor and leaves a
+# gap the point mass can squeeze through -- which has no discrete analogue and is
+# the reason this is a continuous experiment rather than GridNav with floats.
+#
+# PLACEMENT: a BAND along the top of the lower corridor (maze cell (3,2), world
+# x in [-0.5, 0.5], y in [-1.5, -0.5]), sitting exactly on the racing line.
+#
+# Stage 0's policy grazes walls while cornering: minimum centre-to-wall distance
+# 0.068 against a ~0.10 ball radius, moving 17% FASTER near walls than in open
+# space, at 1.22x optimal path length. Cell (3,2) carries 19.1% of trajectory
+# points but 42.9% of ALL near-wall contacts -- the highest contact rate in the
+# maze.
+#
+# The box covers y in [-0.85, -0.50], i.e. the strip the agent currently hugs,
+# leaving y in [-1.50, -0.85] open (0.55 clear after wall clearance). Unlike the
+# connector this one CAN be routed around -- by swinging wider -- which is what
+# separates "learned to avoid" from "had no choice".
+exp_name: ppo_pmc_hotspot
+env_id: PointMaze_UMaze-v3
+env_kwargs:
+  continuing_task: false
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 256
+learning_rate: 3.0e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 10
+num_minibatches: 32
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.0
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+normalize_obs: true
+normalize_reward: false
+torch_threads: 2
+cconstraint:
+  kind: static
+  boxes: [[0.00, -0.675, 1.00, 0.35]]          # [centre_x, centre_y, width, height]
+  violation: penalty_only
+  penalty: -1.0
+  cost: 1.0
+  goal_reward: 1.0

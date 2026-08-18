@@ -1,0 +1,62 @@
+# STAGE 0 of MD_files/week2/PLAN_CONTINUOUS_CONSTRAINTS.md -- the sparse baseline,
+# NO constraints. This is also Stage D of PLAN_POINTMAZE.md, which was planned and
+# never executed, so its outcome is genuinely unknown.
+#
+#   python scripts/train_sb3.py --config configs/pointmaze_sparse.yaml --seed 1  # oracle
+#   python -m ppo.train        --config configs/pointmaze_sparse.yaml --seed 1  # ours
+#
+# GATE: our success rate lands inside the SB3 oracle's seed spread. If sparse
+# reward defeats BOTH, that is a finding about the task rather than about us, and
+# the plan's Stage 3 interventions (shaping, start curriculum) move ahead of the
+# constraint layer in Stage 1.
+#
+# What changes against configs/pointmaze.yaml -- exactly ONE thing:
+#
+#   env_id: PointMaze_UMazeDense-v3  ->  PointMaze_UMaze-v3
+#
+# The UNSUFFIXED id is the SPARSE variant. That is the opposite of what the class
+# default (reward_type="dense") suggests, and it is why the dense run had to spell
+# `Dense` out. Verified in this venv on gymnasium-robotics 1.4.2: the only reward
+# values emitted over 200 random steps are exactly {0.0, 1.0}.
+#
+# Why sparse is the RIGHT objective here, not merely the requested one:
+# RESULTS_POINTMAZE.md section 4 found that dense reward plus continuing_task=false
+# makes return PERVERSE -- reward is exp(-distance) per step, so reaching the goal
+# ends the episode and forfeits everything left, and our agent AND the SB3 oracle
+# both learned to loiter beside the goal rather than enter it. Under sparse reward
+# reaching pays 1.0 once and loitering pays 0.0, so return and success rate finally
+# agree about what counts as good.
+#
+# Everything below is byte-identical to configs/pointmaze.yaml, deliberately: the
+# hyperparameters were validated against the oracle on the dense variant and this
+# stage is not the place to also retune them.
+exp_name: ppo_pointmaze_sparse
+env_id: PointMaze_UMaze-v3
+env_kwargs:
+  continuing_task: false
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 256           # batch 2048, minibatch 64
+learning_rate: 3.0e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 10
+num_minibatches: 32
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.0            # an entropy BONUS on a Gaussian inflates variance
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+# MANDATORY here. Positions run to ~+-4 and velocities to ~+-5 in an unbounded
+# Box; fed raw into tanh they saturate the first layer and nothing learns.
+normalize_obs: true
+# OFF, and now for a second measured reason on top of the Pendulum one (-920 vs
+# -213). A sparse signal is precisely where a running reward-scale estimate is
+# least trustworthy: before the first goal contact the reward variance is ZERO,
+# so the divisor is noise.
+normalize_reward: false
+torch_threads: 2

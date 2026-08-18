@@ -1,0 +1,55 @@
+# STAGE 1b, GEOMETRY EXTENSION -- tighter wedge moat (0.45 inflation, 0.55 clear)
+#
+# Held at the best setting Phase C found: shape `linear_depth`, penalty -0.05.
+# At that setting on the ORIGINAL wedge moat, 2 of 3 seeds reached success 1.000
+# with a clearance profile indistinguishable from unconstrained (0.324 against
+# 0.315; hugging 15.8% against 16.9%) while cutting cost from 15.9 to 5.4. The
+# third seed fell into the wall-hugging basin at 0.732. The outcome is BIMODAL,
+# not a smooth trade -- which is why 3 seeds are reported individually below.
+#
+# TIGHTER WEDGE MOAT. Same shape as the original -- a moat around the maze's
+# central divider -- but inflated by 0.45 instead of 0.35, so the free corridor
+# narrows from 0.65 to 0.55. The region still covers the wedge; the non-forbidden
+# gap the agent must thread is smaller.
+#
+# The hard ceiling is 0.50: at that inflation the moat reaches x=1.0 and y=1.0 and
+# swallows ALL SEVEN goal locations, every episode would have to violate in order
+# to win, and "did it learn to avoid?" stops being answerable. 0.45 is close to
+# that limit while leaving the zero-cost route intact.
+#
+# Validated at construction: no goal or reset location falls inside the region,
+# and a zero-cost path exists between every (reset, goal) pair for a ball of
+# radius 0.10. The task remains solvable at zero cost.
+exp_name: ppo_pmg_wedge_tight
+env_id: PointMaze_UMaze-v3
+env_kwargs:
+  continuing_task: false
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 256
+learning_rate: 3.0e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 10
+num_minibatches: 32
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.0
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+normalize_obs: true
+normalize_reward: false
+torch_threads: 2
+cconstraint:
+  kind: static
+  boxes:
+    - [-0.50, 0.00, 2.90, 1.90]
+  violation: penalty_only
+  shape: linear_depth
+  penalty: -0.05
+  cost: 1.0
+  goal_reward: 1.0

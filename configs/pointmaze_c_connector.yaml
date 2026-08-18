@@ -1,0 +1,57 @@
+# STAGE 1 of MD_files/week2/PLAN_CONTINUOUS_CONSTRAINTS.md -- the constraint layer.
+#
+# Exactly ONE thing changes against configs/pointmaze_sparse.yaml (Stage 0,
+# measured at 1.000 success / 1.22x optimal path): a forbidden region is added.
+# penalty_only, fixed geometry, penalty -1.0. No shaping, no curriculum, no
+# count bonus -- those are Stage 3. Reward scale stays 1.0 -- that is Stage 2.
+#
+# WHY A SUB-CELL BOX AND NOT A WHOLE CELL
+# Measured: PointMaze_UMaze-v3's seven free cells form a PATH graph, with (1,1)
+# and (3,1) the only degree-1 endpoints. Forbidding any whole interior cell
+# DISCONNECTS the maze. A fractional box blocks part of the corridor and leaves a
+# gap the point mass can squeeze through -- which has no discrete analogue and is
+# the reason this is a continuous experiment rather than GridNav with floats.
+#
+# PLACEMENT: the LEFT HALF of the connector corridor between the two arms of the
+# U (maze cell (2,3), world x in [0.5, 1.5], y in [-0.5, 0.5]). Chosen on
+# measurement: that cell carries 24.9% of all trajectory points in the Stage 0
+# rollouts, and EVERY opposite-arm episode must pass through it. Maximum
+# exposure -- the agent cannot route around it, only squeeze past.
+#
+# The box spans x in [0.50, 0.90], leaving a 0.60-wide gap (0.50 after the ball's
+# 0.10 clearance from the right wall). Deliberately OFF-CENTRE: a box centred on
+# the cell would contain the cell centre (1.0, 0.0), which is one of the maze's
+# goal/reset locations, and the wrapper rejects that -- every episode with that
+# goal would have to violate in order to win, so the cost would be a constant
+# offset and "did it learn to avoid?" would be unanswerable.
+exp_name: ppo_pmc_connector
+env_id: PointMaze_UMaze-v3
+env_kwargs:
+  continuing_task: false
+total_timesteps: 1000000
+num_envs: 8
+num_steps: 256
+learning_rate: 3.0e-4
+anneal_lr: true
+gamma: 0.99
+gae_lambda: 0.95
+update_epochs: 10
+num_minibatches: 32
+clip_coef: 0.2
+clip_vloss: true
+ent_coef: 0.0
+vf_coef: 0.5
+max_grad_norm: 0.5
+norm_adv: true
+target_kl: null
+bootstrap_on_truncation: true
+normalize_obs: true
+normalize_reward: false
+torch_threads: 2
+cconstraint:
+  kind: static
+  boxes: [[0.70, 0.00, 0.40, 1.00]]          # [centre_x, centre_y, width, height]
+  violation: penalty_only
+  penalty: -1.0
+  cost: 1.0
+  goal_reward: 1.0
