@@ -27,3 +27,4 @@ wandb/
 
 .DS_Store
 *.swp
+data/

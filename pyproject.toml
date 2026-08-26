@@ -32,12 +32,13 @@ video = ["moviepy>=2.0", "imageio-ffmpeg>=0.5"]
 robotics = ["gymnasium-robotics>=1.4.2"]
 
 [tool.setuptools]
-packages = ["ppo", "envs"]
+packages = ["ppo", "envs", "ppo_lag", "ppo_sr", "bc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
     "needs_ppo: requires the user's PPO implementation to exist (red until written)",
+    "slow: spawns a real (short) training run; excluded by -m 'not slow'",
 ]
 filterwarnings = [
     "ignore:.*CUDA initialization.*:UserWarning",
