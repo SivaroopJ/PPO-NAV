@@ -67,6 +67,11 @@ class EvalArgs:
     """gym.make kwargs for non-GridNav envs, e.g. {'continuing_task': False}.
     Taken from the checkpoint for --policy checkpoint; pass explicitly for
     --policy random / sb3 so the baseline matches the trained setting."""
+    sb3_algo: Literal["ppo", "sac"] = "ppo"
+    """Which stable-baselines3 algorithm class to load for --policy sb3.
+    Defaults to "ppo" so every existing invocation is unchanged. Architecture A
+    (scripts/train_sac_her.py) writes a SAC model, and SAC.load cannot read a
+    PPO zip or vice versa -- the class has to match what was saved."""
     config_env: str | None = None
     """A training YAML whose env block supplies the environment settings.
 
@@ -76,7 +81,17 @@ class EvalArgs:
     the chance to transcribe a dozen `--env.*` flags wrongly."""
 
 
-def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) -> gym.Env:
+def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None,
+               flatten: bool = True) -> gym.Env:
+    """`flatten=False` returns the raw Dict observation.
+
+    Our PPO needs the flattened Box, so that is the default and every existing
+    caller is unchanged. SB3's `MultiInputPolicy` -- which Architecture A uses,
+    because HER needs achieved_goal/desired_goal as separate keys -- needs the
+    Dict, and refuses to load against a flattened space. Everything downstream
+    of this reads position from `env.unwrapped.data.qpos` and cost/success from
+    `info`, not from the observation, so both shapes score identically.
+    """
     if args.env_id.startswith("PointMaze") or args.env_id.startswith("AntMaze"):
         import gymnasium_robotics
 
@@ -106,11 +121,27 @@ def _build_env(args: EvalArgs, env_cfg: dict, env_kwargs: dict | None = None) ->
     # policy MUST be evaluated on its constrained task; without this the run
     # would be scored on the unconstrained env and every cost would read 0.
     if args.cconstraint.enabled:
+        from dataclasses import replace
+
         from envs.continuous_constraints import ContinuousConstraintWrapper
 
-        env = ContinuousConstraintWrapper(env, args.cconstraint)
+        cc = args.cconstraint
+        if cc.shape == "potential":
+            # Same rule as the GridNav block above, for the same reason.
+            # `gamma*Phi(s') - Phi(s)` telescopes to `-Phi(s_0)` over an episode,
+            # so leaving it on inflates `mean_return` by a policy-independent
+            # constant and makes shaped runs silently incomparable with unshaped
+            # ones. Ng et al. guarantee the shaped MDP shares the optimal policy,
+            # so the unshaped return is the quantity to judge on.
+            #
+            # `cost_only` is the correct off-switch rather than `binary`: both it
+            # and `potential` contribute exactly 0.0 to `penalty_at`, so this
+            # disables the shaping term and changes nothing else. Success and
+            # cost are unaffected either way.
+            cc = replace(cc, shape="cost_only")
+        env = ContinuousConstraintWrapper(env, cc)
         env = EpisodeCostWrapper(env)
-    return adapt_observations(env)
+    return adapt_observations(env) if flatten else env
 
 
 def _wall_boxes_of(env) -> np.ndarray | None:
@@ -244,10 +275,18 @@ def evaluate(args: EvalArgs) -> dict:
     elif args.policy == "sb3":
         if not args.checkpoint:
             raise SystemExit("--checkpoint is required for --policy sb3")
-        from stable_baselines3 import PPO
+        from stable_baselines3 import PPO, SAC
 
-        env = _build_env(args, env_cfg, args.env_kwargs)
-        model = PPO.load(args.checkpoint, device="cpu")
+        env = _build_env(args, env_cfg, args.env_kwargs,
+                         flatten=args.sb3_algo != "sac")
+        algo = {"ppo": PPO, "sac": SAC}[args.sb3_algo]
+        # SAC trained with HerReplayBuffer refuses to load without an env
+        # ("You must pass an environment when using `HerReplayBuffer`"), because
+        # the replay buffer needs the observation/goal spaces to rebuild itself.
+        # Passed only on the SAC path so the PPO path stays byte-identical.
+        model = (algo.load(args.checkpoint, env=env, device="cpu")
+                 if args.sb3_algo == "sac"
+                 else algo.load(args.checkpoint, device="cpu"))
 
         # SB3 stores observation statistics in VecNormalize, NOT in the model
         # zip. Evaluating without them feeds the policy raw observations it

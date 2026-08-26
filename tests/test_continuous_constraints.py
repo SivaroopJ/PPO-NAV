@@ -283,3 +283,205 @@ def test_off_stream_is_byte_identical_to_the_unwrapped_env():
         return np.concatenate([a.ravel() for a in out])
 
     np.testing.assert_array_equal(stream([]), stream([]))
+
+
+# ===================================================================== Stage 2
+# Vectorised paths, HER compatibility, and potential-based shaping.
+# Added 2026-08-25 alongside `shape="potential"` and the `compute_reward`
+# override. The HER test below is the load-bearing one: without the override the
+# penalty is erased on 80% of every batch and NOTHING else notices.
+
+import numpy as _np
+import pytest as _pytest
+
+from envs.continuous_constraints import (  # noqa: E402
+    SHAPES,
+    ContinuousConstraintConfig,
+    penalty_at,
+    penalty_at_batch,
+    potential_at,
+    potential_at_batch,
+    signed_distance,
+    signed_distance_batch,
+)
+
+_BOXES = _np.array([[-1.0, -0.5, 0.2, 0.9], [0.5, 0.5, 1.5, 1.2]])
+
+
+def _pts(n=250, seed=0):
+    return _np.random.default_rng(seed).uniform(-2.0, 2.0, size=(n, 2))
+
+
+@_pytest.mark.parametrize("shape", SHAPES)
+def test_batch_penalty_matches_the_scalar_path_elementwise(shape):
+    """The vectorised path exists only for speed; it must not be a second
+    implementation with its own behaviour."""
+    cfg = ContinuousConstraintConfig(kind="static", boxes=[[0, 0, 1, 1]], shape=shape)
+    pts = _pts()
+    scalar = _np.array([penalty_at(p, _BOXES, cfg) for p in pts])
+    _np.testing.assert_allclose(penalty_at_batch(pts, _BOXES, cfg), scalar)
+
+
+def test_batch_signed_distance_matches_the_scalar_path():
+    pts = _pts(seed=1)
+    scalar = _np.array([signed_distance(p, _BOXES) for p in pts])
+    _np.testing.assert_allclose(signed_distance_batch(pts, _BOXES), scalar)
+
+
+def test_batch_signed_distance_with_no_boxes_is_infinite():
+    """Matches the scalar contract, so `potential` and `inverse_dist` degrade to
+    zero rather than to nan when the geometry is empty."""
+    out = signed_distance_batch(_pts(8), _np.zeros((0, 4)))
+    assert _np.isinf(out).all() and (out > 0).all()
+
+
+# ------------------------------------------------------- potential-based shape
+def test_potential_is_zero_outside_the_band_and_negative_inside():
+    cfg = ContinuousConstraintConfig(
+        kind="static", boxes=[[0, 0, 1, 1]], shape="potential",
+        margin=0.3, potential_k=2.0,
+    )
+    pts = _pts(seed=2)
+    sd = signed_distance_batch(pts, _BOXES)
+    phi = potential_at_batch(pts, _BOXES, cfg)
+    assert (phi <= 0.0).all()
+    _np.testing.assert_allclose(phi[sd > cfg.margin], 0.0)
+    assert (phi[sd < 0.0] < 0.0).all()
+    _np.testing.assert_allclose(
+        phi, [potential_at(p, _BOXES, cfg) for p in pts]
+    )
+
+
+def test_potential_contributes_nothing_to_the_per_state_penalty():
+    """`potential` is a DIFFERENCE of potentials. If it ever leaked into
+    `penalty_at` the reward would be double-counted and the invariance lost."""
+    cfg = ContinuousConstraintConfig(
+        kind="static", boxes=[[0, 0, 1, 1]], shape="potential"
+    )
+    assert penalty_at([0.0, 0.0], _BOXES, cfg) == 0.0
+    assert penalty_at_batch(_pts(16), _BOXES, cfg).tolist() == [0.0] * 16
+
+
+def test_potential_shaping_telescopes_and_is_route_independent():
+    """THE invariance property, checked on the definition.
+
+    With gamma == 1 the sum of `Phi(s_{t+1}) - Phi(s_t)` over ANY route between
+    two fixed endpoints collapses to `Phi(end) - Phi(start)`. It therefore adds
+    the same total to every trajectory sharing those endpoints, which is exactly
+    why the optimal policy cannot move (Ng, Harada & Russell 1999).
+
+    Two different routes between the SAME endpoints must accumulate the same
+    shaping total. A biased shape like `margin_ramp` fails this, and the second
+    half of the test shows it does -- so the assertion is not vacuous.
+    """
+    cfg = ContinuousConstraintConfig(
+        kind="static", boxes=[[0, 0, 1, 1]], shape="potential",
+        margin=0.4, potential_k=1.5, shaping_gamma=1.0,
+    )
+
+    def shaping_total(route):
+        return sum(
+            cfg.shaping_gamma * potential_at(route[t + 1], _BOXES, cfg)
+            - potential_at(route[t], _BOXES, cfg)
+            for t in range(len(route) - 1)
+        )
+
+    start, end = _np.array([-1.8, -1.8]), _np.array([1.8, 1.8])
+    route_a = _np.vstack([start, _pts(10, seed=4), end])
+    route_b = _np.vstack([start, _pts(17, seed=5), end])
+
+    assert shaping_total(route_a) == _pytest.approx(shaping_total(route_b))
+    assert shaping_total(route_a) == _pytest.approx(
+        potential_at(end, _BOXES, cfg) - potential_at(start, _BOXES, cfg)
+    )
+
+    # Contrast: a per-state penalty is route-DEPENDENT, so the check above is
+    # actually discriminating rather than trivially true.
+    biased = ContinuousConstraintConfig(
+        kind="static", boxes=[[0, 0, 1, 1]], shape="margin_ramp", margin=0.4
+    )
+    tot_a = sum(penalty_at(p, _BOXES, biased) for p in route_a)
+    tot_b = sum(penalty_at(p, _BOXES, biased) for p in route_b)
+    assert tot_a != _pytest.approx(tot_b)
+
+
+def test_potential_rejects_periodic_geometry():
+    """Phi would become time-indexed and the shaping would stop telescoping.
+    Raising beats shipping a silently biased objective."""
+    with _pytest.raises(ValueError, match="periodic"):
+        ContinuousConstraintConfig(
+            kind="periodic", boxes=[[0, 0, 1, 1]], shape="potential"
+        )
+
+
+def test_potential_rejects_a_nonpositive_scale():
+    with _pytest.raises(ValueError, match="potential_k"):
+        ContinuousConstraintConfig(
+            kind="static", boxes=[[0, 0, 1, 1]], shape="potential", potential_k=0.0
+        )
+
+
+# ---------------------------------------------------------------- HER erasure
+@_pytest.mark.slow
+def test_her_relabelling_preserves_the_constraint_penalty():
+    """THE regression that motivated `compute_reward`.
+
+    `HerReplayBuffer` relabels goals and recomputes reward by calling
+    `compute_reward`, resolved through `get_wrapper_attr`. Without an override on
+    the wrapper that call reaches the RAW `MazeEnv.compute_reward`, which knows
+    nothing about the forbidden regions -- so the penalty is erased on the
+    relabelled fraction of every batch. At the default `n_sampled_goal=4` that is
+    `1 - 1/5` = 80% of the data, and nothing else in the system notices: the run
+    reports itself as constrained while training almost entirely unconstrained.
+
+    Deleting `ContinuousConstraintWrapper.compute_reward` must turn this red.
+    """
+    gym = _pytest.importorskip("gymnasium")
+    _pytest.importorskip("gymnasium_robotics")
+    _pytest.importorskip("stable_baselines3")
+    import gymnasium_robotics
+
+    from envs.continuous_constraints import ContinuousConstraintWrapper
+
+    gym.register_envs(gymnasium_robotics)
+    cfg = ContinuousConstraintConfig(
+        kind="static",
+        # The validated wedge from configs/pointmaze_c_wedge.yaml, copied rather
+        # than invented -- the wrapper rejects geometry that swallows a goal.
+        boxes=[[-0.50, 0.00, 2.70, 1.70]],
+        shape="binary",
+        penalty=-5.0,
+        require_free_path=False,
+    )
+    env = ContinuousConstraintWrapper(
+        gym.make("PointMaze_UMaze-v3", continuing_task=True), cfg
+    )
+    obs, _ = env.reset(seed=0)
+
+    # A point deep inside the wedge, and one far outside it.
+    inside = _np.array([[-0.50, 0.00]])
+    outside = _np.array([[10.0, 10.0]])
+    goal = _np.asarray(obs["desired_goal"], dtype=_np.float64).reshape(1, 2)
+
+    r_in = _np.asarray(env.compute_reward(inside, goal, [{}]))
+    r_out = _np.asarray(env.compute_reward(outside, goal, [{}]))
+    raw_in = _np.asarray(env.unwrapped.compute_reward(inside, goal, [{}]))
+    raw_out = _np.asarray(env.unwrapped.compute_reward(outside, goal, [{}]))
+
+    # Inside: the wrapper charges the penalty the raw env does not.
+    assert r_in.item() == _pytest.approx(raw_in.item() + cfg.penalty)
+    # Outside: identical to the raw env -- `binary` charges nothing there.
+    assert r_out.item() == _pytest.approx(raw_out.item())
+    assert r_in.item() < raw_in.item(), (
+        "compute_reward returned the unpenalised reward -- HER would erase the "
+        "constraint on ~80% of every batch"
+    )
+
+    # Batched, the shape HER actually calls it with.
+    batch = _np.vstack([inside, outside, inside])
+    goals = _np.repeat(goal, 3, axis=0)
+    out = _np.asarray(env.compute_reward(batch, goals, [{}, {}, {}]))
+    assert out.shape == (3,)
+    assert out[0] == _pytest.approx(out[2])
+    assert out[0] < out[1]
+    env.close()

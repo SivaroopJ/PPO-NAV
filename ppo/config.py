@@ -276,6 +276,16 @@ class Args:
             self.curriculum = CurriculumConfig(**self.curriculum)
         self.curriculum.validate()
         self.cconstraint.validate()
+        if (
+            self.cconstraint.shape == "potential"
+            and self.cconstraint.shaping_gamma != self.gamma
+        ):
+            raise ValueError(
+                f"cconstraint.shape='potential' is policy-invariant only when the "
+                f"shaping discount equals the agent's: "
+                f"cconstraint.shaping_gamma={self.cconstraint.shaping_gamma} "
+                f"!= gamma={self.gamma}. Fix one of them."
+            )
         if self.cconstraint.goal_reward != 1.0 and "Dense" in self.env_id:
             raise ValueError(
                 f"cconstraint.goal_reward scales the TASK reward, which is only "

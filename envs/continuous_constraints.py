@@ -49,9 +49,26 @@ from dataclasses import dataclass, field
 import gymnasium as gym
 import numpy as np
 
-KINDS = ("none", "static")
+KINDS = ("none", "static", "periodic")
+OBSERVE = ("none", "sdf", "sdf_vec")
+"""How much of the constraint reaches the POLICY, as opposed to the reward.
+
+Week 3's audit established that with ``observe="none"`` -- the behaviour of every
+week-2 and week-3 run -- the forbidden geometry enters the agent's world ONLY
+through the scalar reward. For a STATIC region on a FIXED map that is learnable:
+the region is a fixed function of (x, y), so the policy can memorise it. For a
+TEMPORAL or DYNAMIC region it is NOT: the constraint's current activity is hidden
+state, the process stops being Markov in the observation, and no amount of
+training data fixes a policy that cannot see what is currently forbidden.
+
+Making the constraint observable is therefore a PRECONDITION for the temporal and
+dynamic families, not an optimisation. It is also the only representation here
+that is LAYOUT-INDEPENDENT: a signed distance means the same thing on a maze the
+policy has never seen, whereas an absolute (x, y) does not.
+"""
 VIOLATIONS = ("penalty_only", "backtrack")
-SHAPES = ("binary", "linear_depth", "margin_ramp", "inverse_dist", "cost_only")
+SHAPES = ("binary", "linear_depth", "margin_ramp", "inverse_dist", "cost_only",
+          "potential")
 
 
 @dataclass
@@ -112,11 +129,52 @@ class ContinuousConstraintConfig:
     potential-based shaping and carry no Ng-Harada-Russell invariance. They define
     a different MDP whose optimum keeps a standoff distance. That is a deliberate
     choice about which constraint to impose, and results must be read that way.
+
+    `potential` is the exception to the paragraph above and the reason it exists:
+    it applies `gamma * Phi(s') - Phi(s)` with `Phi(s) = -k * max(0, margin -
+    sd(s))^2`, which is dense OUTSIDE the region (so it supplies the clearance
+    gradient `binary` and `linear_depth` lack) while leaving the optimal policy
+    provably unchanged (Ng, Harada & Russell 1999). It is the only shape here
+    that is both dense and unbiased.
     """
+
     margin: float = 0.25
-    """Width of the warning band for `margin_ramp`, in world units."""
+    """Width of the warning band for `margin_ramp`, and of the potential band for
+    `potential`, in world units."""
     sigma: float = 0.20
     """Decay length for `inverse_dist`, in world units."""
+    potential_k: float = 1.0
+    """Scale of `Phi` for `shape="potential"`. Phi ranges over [-k*margin^2, 0]."""
+    shaping_gamma: float = 0.99
+    """Discount used INSIDE the shaping term. Must equal the agent's `gamma` or
+    the Ng-Harada-Russell invariance does not hold -- `Args.finalize` asserts it,
+    mirroring the identical check GridNav's shaping already carries."""
+
+    # --- periodic (TEMPORAL family) ---------------------------------------
+    period: int = 6
+    """Cycle length in steps. Mirrors `envs/constraints.py`'s GridNav `periodic`
+    so the continuous and discrete results are directly comparable."""
+    duty: int = 3
+    """The regions are forbidden while ``(t % period) < duty`` and free
+    otherwise.
+
+    THIS IS THE FAMILY THAT MOTIVATES `observe`. With ``observe="none"`` the
+    agent sees only (x, y, goal, v): the phase is hidden, two physically
+    identical states have different correct actions, and the process is NOT
+    Markov in the observation. No amount of data fixes that. With `observe` on,
+    `active_boxes` returns an EMPTY array while the region is free, so the
+    signed-distance feature saturates to "nothing forbidden" and the phase
+    becomes visible without ever revealing the future."""
+
+    # --- what the POLICY sees --------------------------------------------
+    observe: str = "none"
+    """``none`` (default) keeps the observation byte-identical to every existing
+    run. ``sdf`` appends one number, ``sdf_vec`` appends three. See OBSERVE."""
+    observe_range: float = 2.0
+    """Signed distance is clipped to +-this and divided by it, so the appended
+    feature is in [-1, 1] regardless of maze scale. A raw distance would carry
+    the map's size into the observation and undo the layout-independence that is
+    the point of the feature."""
 
     # --- reward scale -----------------------------------------------------
     goal_reward: float = 1.0
@@ -137,6 +195,11 @@ class ContinuousConstraintConfig:
     def enabled(self) -> bool:
         return self.kind != "none" or self.goal_reward != 1.0
 
+    @property
+    def n_observe(self) -> int:
+        """Extra observation dimensions this config appends. 0 when off."""
+        return {"none": 0, "sdf": 1, "sdf_vec": 3}[self.observe]
+
     def __post_init__(self) -> None:
         self.validate()
 
@@ -156,12 +219,50 @@ class ContinuousConstraintConfig:
             )
         if self.clearance < 0.0:
             raise ValueError(f"cconstraint.clearance must be >= 0, got {self.clearance}")
+        if self.observe not in OBSERVE:
+            raise ValueError(
+                f"cconstraint.observe must be one of {OBSERVE}, got {self.observe!r}"
+            )
+        if self.observe_range <= 0.0:
+            raise ValueError(
+                f"cconstraint.observe_range must be > 0, got {self.observe_range}"
+            )
         if self.shape not in SHAPES:
             raise ValueError(f"cconstraint.shape must be one of {SHAPES}, got {self.shape!r}")
         if self.shape == "margin_ramp" and self.margin <= 0.0:
             raise ValueError(f"cconstraint.margin must be > 0 for margin_ramp, got {self.margin}")
         if self.shape == "inverse_dist" and self.sigma <= 0.0:
             raise ValueError(f"cconstraint.sigma must be > 0 for inverse_dist, got {self.sigma}")
+        if self.shape == "potential":
+            if self.margin <= 0.0:
+                raise ValueError(
+                    f"cconstraint.margin must be > 0 for potential, got {self.margin}"
+                )
+            if self.potential_k <= 0.0:
+                raise ValueError(
+                    f"cconstraint.potential_k must be > 0, got {self.potential_k}"
+                )
+            if not 0.0 < self.shaping_gamma <= 1.0:
+                raise ValueError(
+                    f"cconstraint.shaping_gamma must be in (0, 1], got {self.shaping_gamma}"
+                )
+            if self.kind == "periodic":
+                # Phi would become time-indexed, Phi(s, t), and the telescoping
+                # then needs the Devlin & Kudenko (2012) treatment. Raising is
+                # better than shipping a silently biased objective.
+                raise ValueError(
+                    "cconstraint.shape='potential' is not supported with "
+                    "kind='periodic': Phi would be time-indexed and the shaping "
+                    "term would no longer telescope. Use a static geometry."
+                )
+        if self.kind == "periodic":
+            if self.period < 1:
+                raise ValueError(f"cconstraint.period must be >= 1, got {self.period}")
+            if not 0 <= self.duty <= self.period:
+                raise ValueError(
+                    f"cconstraint.duty must be in [0, period={self.period}], "
+                    f"got {self.duty}"
+                )
         if self.kind == "none":
             return
         if not self.boxes and not self.cells:
@@ -194,12 +295,19 @@ def resolve_boxes(cfg: ContinuousConstraintConfig, maze) -> np.ndarray:
 
 
 def _wall_boxes(maze) -> np.ndarray:
-    grid = np.asarray(maze.maze_map)
+    # dtype=object, and compare on str(), because a `maze_map` may legitimately mix
+    # ints with the RESET/GOAL markers "r"/"g" (gymnasium_robotics .envs.maze.maps).
+    # A plain np.asarray on such a map yields a STRING array, `grid[r, c] == 1` is then
+    # False for every cell, and this function silently returns ZERO walls -- which makes
+    # envs/planner.py plan over an empty maze, i.e. makes "geodesic" distance equal
+    # Euclidean distance, and zeroes eval.py's median_wall_distance / hugging fraction.
+    # Every stock map is all-int, which is why this never bit before ppo_sr/mazes.py.
+    grid = np.asarray(maze.maze_map, dtype=object)
     s = maze.maze_size_scaling
     out = []
     for r in range(grid.shape[0]):
         for c in range(grid.shape[1]):
-            if grid[r, c] == 1:
+            if str(grid[r, c]) == "1":
                 x, y = maze.cell_rowcol_to_xy(np.array([r, c]))
                 out.append([x - s / 2, y - s / 2, x + s / 2, y + s / 2])
     return np.asarray(out, dtype=np.float64).reshape(-1, 4)
@@ -237,6 +345,115 @@ def signed_distance(xy, boxes: np.ndarray) -> float:
     return float(-depth.max())
 
 
+def signed_distance_batch(xy: np.ndarray, boxes: np.ndarray) -> np.ndarray:
+    """Vectorised `signed_distance` over a batch of points.
+
+    EXISTS FOR HER. `HerReplayBuffer` relabels goals and then recomputes reward by
+    calling `compute_reward` with BATCHED (B, 2) arrays -- see
+    `ContinuousConstraintWrapper.compute_reward`. Looping the scalar version over
+    a batch of 256 several times per gradient step is the difference between a
+    usable and an unusable training loop.
+
+    Identical semantics to `signed_distance`: > 0 outside, <= 0 inside. Empty
+    `boxes` gives +inf everywhere, matching the scalar path.
+    `tests/test_continuous_constraints.py` pins the two against each other.
+    """
+    pts = np.atleast_2d(np.asarray(xy, dtype=np.float64))
+    if boxes.size == 0:
+        return np.full(pts.shape[0], np.inf)
+    x = pts[:, 0][:, None]                      # (B, 1)
+    y = pts[:, 1][:, None]
+    dx = np.maximum(np.maximum(boxes[None, :, 0] - x, x - boxes[None, :, 2]), 0.0)
+    dy = np.maximum(np.maximum(boxes[None, :, 1] - y, y - boxes[None, :, 3]), 0.0)
+    outside = np.hypot(dx, dy)                  # (B, n_boxes)
+    out_min = outside.min(axis=1)
+
+    # Inside branch: depth to the nearest face of every box that contains the
+    # point, then the deepest containment wins -- the same rule as the scalar
+    # version, expressed without a Python loop. Boxes that do NOT contain the
+    # point are masked to -inf so they can never win the max.
+    depth = np.minimum.reduce([
+        x - boxes[None, :, 0], boxes[None, :, 2] - x,
+        y - boxes[None, :, 1], boxes[None, :, 3] - y,
+    ])                                          # (B, n_boxes)
+    contained = outside == 0.0
+    depth = np.where(contained, depth, -np.inf)
+    max_depth = depth.max(axis=1)
+    return np.where(out_min > 0.0, out_min, -max_depth)
+
+
+def potential_at(xy, boxes: np.ndarray, cfg) -> float:
+    """Phi(s) for `shape="potential"`. Always <= 0, and 0 outside the margin band.
+
+    POTENTIAL-BASED REWARD SHAPING (Ng, Harada & Russell 1999). The shaping term
+    is `gamma * Phi(s') - Phi(s)`, which telescopes over any trajectory to
+    `gamma^T Phi(s_T) - Phi(s_0)` -- a constant offset per episode that does not
+    depend on the policy. It therefore leaves the optimal policy EXACTLY
+    unchanged, which is what separates this from `margin_ramp` and
+    `inverse_dist` (see the class docstring: those two change the optimum).
+
+    Why this shape exists at all: `binary` and `linear_depth` are zero everywhere
+    OUTSIDE the region, so the gradient of expected penalty w.r.t. clearance is
+    zero and every positive margin looks identical to the value function. That is
+    the measured cause of wall-hugging (clearance 0.315 -> 0.103, hugging 16.9%
+    -> 90.9%). This shape is dense outside the region AND unbiased.
+
+        Phi(s) = -k * max(0, margin - sd(s))^2
+
+    Quadratic rather than linear so the gradient vanishes smoothly at the band
+    edge instead of stepping.
+    """
+    d = signed_distance(xy, boxes)
+    if not np.isfinite(d):
+        return 0.0
+    m = float(cfg.margin)
+    short = max(0.0, m - d)
+    return -float(cfg.potential_k) * short * short
+
+
+def potential_at_batch(xy: np.ndarray, boxes: np.ndarray, cfg) -> np.ndarray:
+    """Vectorised `potential_at`. See `signed_distance_batch` for why."""
+    d = signed_distance_batch(xy, boxes)
+    m = float(cfg.margin)
+    short = np.maximum(0.0, m - d)
+    short = np.where(np.isfinite(d), short, 0.0)
+    return -float(cfg.potential_k) * short * short
+
+
+def penalty_at_batch(xy: np.ndarray, boxes: np.ndarray, cfg) -> np.ndarray:
+    """Vectorised `penalty_at` over a batch of points. Always <= 0.
+
+    `potential` returns zeros here: it is not a per-state penalty but a
+    DIFFERENCE of potentials, so it cannot be evaluated from one state. The
+    wrapper applies it separately; see `ContinuousConstraintWrapper.step`.
+    """
+    pts = np.atleast_2d(np.asarray(xy, dtype=np.float64))
+    shape = cfg.shape
+    if shape in ("cost_only", "potential"):
+        return np.zeros(pts.shape[0])
+    d = signed_distance_batch(pts, boxes)
+    p = float(cfg.penalty)
+    inside = d <= 0.0
+
+    if shape == "binary":
+        return np.where(inside, p, 0.0)
+    if shape == "linear_depth":
+        d_max = _max_depth(boxes)
+        if d_max <= 0:
+            return np.where(inside, p, 0.0)
+        return np.where(inside, p * np.minimum(1.0, (-d) / d_max), 0.0)
+    if shape == "margin_ramp":
+        m = float(cfg.margin)
+        ramp = np.where(d < m, p * (1.0 - d / m), 0.0)
+        return np.where(inside, p, ramp)
+    if shape == "inverse_dist":
+        # d is +inf when there are no boxes; exp(-inf) == 0, so this is safe.
+        with np.errstate(over="ignore"):
+            decay = p * np.exp(-d / float(cfg.sigma))
+        return np.where(inside, p, decay)
+    raise ValueError(f"unknown cconstraint.shape {shape!r}")
+
+
 def penalty_at(xy, boxes: np.ndarray, cfg) -> float:
     """The reward term for being at `xy`. Always <= 0. See `cfg.shape`.
 
@@ -246,7 +463,10 @@ def penalty_at(xy, boxes: np.ndarray, cfg) -> float:
     the arms mutually incomparable.
     """
     shape = cfg.shape
-    if shape == "cost_only":
+    if shape in ("cost_only", "potential"):
+        # `potential` is a DIFFERENCE of potentials, not a per-state penalty, so
+        # it cannot be evaluated here. `ContinuousConstraintWrapper.step` applies
+        # `gamma * Phi(s') - Phi(s)` itself using `potential_at`.
         return 0.0
     d = signed_distance(xy, boxes)
     p = float(cfg.penalty)
@@ -276,6 +496,63 @@ def _max_depth(boxes: np.ndarray) -> float:
         return 0.0
     half = np.minimum(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]) / 2.0
     return float(half.max())
+
+
+def escape_vector(xy, boxes: np.ndarray) -> tuple[float, float, float]:
+    """``(signed_distance, ux, uy)`` where ``(ux, uy)`` points AWAY from the
+    nearest forbidden region.
+
+    Outside a box the escape direction is the unit vector from the closest point
+    on the box to the agent. Inside, it is the outward normal of the nearest
+    face -- i.e. the shortest way out. Both are exact for axis-aligned boxes, and
+    the pair (distance, direction) is exactly what a policy needs to avoid a
+    region it can see but whose absolute coordinates it should not have to
+    memorise.
+
+    With no boxes the distance is ``+inf`` and the direction is zero; callers
+    clip the distance, so the infinity never reaches an observation.
+    """
+    if boxes.size == 0:
+        return float("inf"), 0.0, 0.0
+    x, y = float(xy[0]), float(xy[1])
+    cx = np.clip(x, boxes[:, 0], boxes[:, 2])
+    cy = np.clip(y, boxes[:, 1], boxes[:, 3])
+    dx, dy = x - cx, y - cy
+    outside = np.hypot(dx, dy)
+    k = int(np.argmin(outside))
+    if outside[k] > 0.0:  # strictly outside every box
+        n = outside[k]
+        return float(n), float(dx[k] / n), float(dy[k] / n)
+
+    # inside at least one box: escape along the nearest face's outward normal
+    inside = np.flatnonzero(outside == 0.0)
+    b = boxes[inside]
+    left, right = x - b[:, 0], b[:, 2] - x
+    down, up = y - b[:, 1], b[:, 3] - y
+    faces = np.stack([left, right, down, up], axis=1)      # (m, 4)
+    depth = faces.min(axis=1)
+    j = int(np.argmax(depth))                              # deepest box governs
+    f = int(np.argmin(faces[j]))
+    u = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)][f]
+    return float(-faces[j, f]), u[0], u[1]
+
+
+def constraint_features(xy, boxes: np.ndarray, cfg) -> np.ndarray:
+    """The vector appended to ``obs["observation"]``. Empty when ``observe`` is off.
+
+    Everything here is a property of the CURRENT timestep -- where the regions
+    are now, where the agent is now. Nothing about the future enters, which is
+    what keeps this on the right side of the week-3 brief's no-leakage rule
+    (section 24) while still making the constraint state Markov.
+    """
+    if cfg.observe == "none":
+        return np.zeros(0, dtype=np.float64)
+    r = float(cfg.observe_range)
+    sd, ux, uy = escape_vector(xy, boxes)
+    s = float(np.clip(sd, -r, r) / r)
+    if cfg.observe == "sdf":
+        return np.array([s], dtype=np.float64)
+    return np.array([s, ux, uy], dtype=np.float64)
 
 
 def zero_cost_path_exists(
@@ -356,6 +633,59 @@ class ContinuousConstraintWrapper(gym.Wrapper):
         self._prev_xy: np.ndarray | None = None
         self._validate_layout(maze)
 
+        # OBSERVATION EXTENSION. The constraint features are appended to the
+        # EXISTING "observation" entry rather than added as a new Dict key.
+        # gymnasium flattens a Dict in SORTED KEY ORDER, so a new key named
+        # e.g. "constraint" would land between "achieved_goal" and
+        # "desired_goal" and shift everything after it -- silently invalidating
+        # every 8-dim checkpoint and the POS/GOAL/VEL slices in envs/planner.py.
+        # Extending "observation" keeps the prefix byte-identical:
+        #   obs[0:2] pos | obs[2:4] goal | obs[4:6] pos | obs[6:8] vel | obs[8:] constraint
+        #
+        # When observe == "none" (the default) NOTHING here runs, so every
+        # week-2 and week-3 run keeps its exact observation space.
+        self._k = cfg.n_observe
+        if self._k:
+            inner = self.observation_space["observation"]
+            lo = np.concatenate([inner.low, np.full(self._k, -np.inf, inner.dtype)])
+            hi = np.concatenate([inner.high, np.full(self._k, np.inf, inner.dtype)])
+            spaces = dict(self.observation_space.spaces)
+            spaces["observation"] = gym.spaces.Box(lo, hi, dtype=inner.dtype)
+            self.observation_space = gym.spaces.Dict(spaces)
+
+    # ------------------------------------------------------------- observing
+    def active_boxes(self, t: int) -> np.ndarray:
+        """The regions in force when the agent's NEXT action lands.
+
+        For ``kind="static"`` this is every box; for ``periodic`` it is every box
+        while ``(t % period) < duty`` and NONE otherwise. It is a method rather than
+        an attribute because the temporal and dynamic families will override
+        which boxes are live at time `t`, and because of a lesson already paid
+        for in `envs/constraints.py`: the observation must describe the
+        constraint state the agent's next action will MEET, not the one it just
+        met. Showing the current step's state instead makes a periodic
+        constraint silently unsolvable -- the agent is shown a phase it can no
+        longer act on.
+        """
+        if self.cfg.kind == "periodic":
+            return (
+                self.boxes
+                if (t % self.cfg.period) < self.cfg.duty
+                else np.zeros((0, 4))
+            )
+        return self.boxes
+
+    def _augment(self, obs, t: int):
+        """Append the constraint features to obs["observation"]. No-op when off."""
+        if not self._k:
+            return obs
+        xy = np.asarray(obs["achieved_goal"], dtype=np.float64)
+        feats = constraint_features(xy, self.active_boxes(t), self.cfg)
+        out = dict(obs)
+        base = np.asarray(obs["observation"])
+        out["observation"] = np.concatenate([base, feats.astype(base.dtype)])
+        return out
+
     # ---------------------------------------------------------------- checks
     def _validate_layout(self, maze) -> None:
         """Reject a bad layout HERE, not thousands of episodes into a run."""
@@ -414,9 +744,11 @@ class ContinuousConstraintWrapper(gym.Wrapper):
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
         self._prev_xy = np.asarray(obs["achieved_goal"], dtype=np.float64).copy()
+        self._t = 0
         info["cost"] = 0.0
         info["violation"] = False
-        return obs, info
+        # t + 1: the constraint state the agent's first action will meet.
+        return self._augment(obs, self._t + 1), info
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
@@ -427,11 +759,15 @@ class ContinuousConstraintWrapper(gym.Wrapper):
         # it rather than against a moving target.
         reward = float(reward) * self.cfg.goal_reward
 
-        violated = inside_any(xy, self.boxes)
+        # The charge uses the phase of the step just TAKEN (self._t); the
+        # observation built below uses t+1, the phase the next action will meet.
+        # Conflating the two is the bug `envs/constraints.py` warns about.
+        live = self.active_boxes(self._t)
+        violated = inside_any(xy, live)
         # The reward term depends on cfg.shape and may be nonzero OUTSIDE the
         # region (margin_ramp, inverse_dist) or zero inside it (cost_only).
         # `violated` -- and therefore cost -- stays the plain indicator.
-        reward += penalty_at(xy, self.boxes, self.cfg)
+        reward += penalty_at(xy, live, self.cfg)
         if violated:
             if self.cfg.violation == "backtrack" and self._prev_xy is not None:
                 self._teleport(self._prev_xy)
@@ -443,8 +779,61 @@ class ContinuousConstraintWrapper(gym.Wrapper):
         # separation is the on-ramp to PPO-Lagrangian.
         info["cost"] = self.cfg.cost if violated else 0.0
         info["violation"] = bool(violated)
+
+        # POTENTIAL-BASED SHAPING, applied LAST and only for shape="potential".
+        #
+        # Two invariance requirements, both load-bearing:
+        #   1. Phi(terminal) == 0. Without it the telescoping leaves a residual
+        #      that DOES depend on the policy and the optimum moves. GridNav's
+        #      shaping enforces the same thing (`envs/grid_nav.py`), and
+        #      `tests/test_shaping.py` value-iterates to prove it matters.
+        #   2. `shaping_gamma` must equal the agent's gamma. `Args.finalize`
+        #      asserts it; nothing here can check it, because the wrapper does
+        #      not see the agent's hyperparameters.
+        #
+        # `_prev_xy` is Phi's s and `xy` its s'. Note `_prev_xy` is updated
+        # BELOW this block, so it still holds the pre-step position here.
+        if self.cfg.shape == "potential":
+            phi_s = potential_at(self._prev_xy, live, self.cfg) \
+                if self._prev_xy is not None else 0.0
+            phi_next = 0.0 if terminated else potential_at(xy, live, self.cfg)
+            reward += self.cfg.shaping_gamma * phi_next - phi_s
+            # Carried so HER's relabelled transitions can reuse it -- Phi depends
+            # only on state, and HER only relabels the GOAL, so this term is
+            # identical for real and virtual transitions.
+            info["shaping_phi_s"] = float(phi_s)
+            info["shaping_phi_next"] = float(phi_next)
+
         self._prev_xy = xy.copy()
-        return obs, reward, terminated, truncated, info
+        self._t += 1
+        return self._augment(obs, self._t + 1), reward, terminated, truncated, info
+
+    # ------------------------------------------------------------------ HER
+    def compute_reward(self, achieved_goal, desired_goal, info):
+        """Reward for a (possibly RELABELLED) goal. Vectorised over a batch.
+
+        THIS OVERRIDE IS NOT OPTIONAL AND ITS ABSENCE IS SILENT.
+        `HerReplayBuffer` relabels goals and then recomputes the reward by
+        calling `compute_reward`, which it resolves through `get_wrapper_attr`.
+        Without this method that call falls through to the RAW
+        `MazeEnv.compute_reward`, which knows nothing about the constraint -- so
+        every penalty this wrapper adds in `step()` would be erased on the
+        relabelled fraction of each batch. With the default `n_sampled_goal=4`
+        that fraction is `1 - 1/(4+1)` = **80%**: the arm would report itself as
+        constrained while training almost entirely unconstrained.
+
+        `tests/test_continuous_constraints.py` pins this by relabelling a batch
+        through a real `HerReplayBuffer` and asserting the penalty survives.
+
+        The shaping term is deliberately NOT added here. It is a difference of
+        potentials and needs Phi(s), which `compute_reward` is not given; the
+        wrapper stores both endpoints in `info` instead (see `step`).
+        """
+        base = self.env.unwrapped.compute_reward(achieved_goal, desired_goal, info)
+        base = np.asarray(base, dtype=np.float64) * self.cfg.goal_reward
+        pen = penalty_at_batch(achieved_goal, self.active_boxes(self._t), self.cfg)
+        out = base + pen.reshape(base.shape) if base.ndim else base + pen[0]
+        return out
 
     # ------------------------------------------------------------- backtrack
     def _teleport(self, xy) -> None:
