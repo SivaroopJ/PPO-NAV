@@ -22,7 +22,8 @@ export CUDA_VISIBLE_DEVICES =
 export PYTHONHASHSEED       = 0
 
 .PHONY: help setup test test-env test-ppo ref ref-fast check-ref cartpole gridnav sb3 baseline plot plot-sb3 record sheet watch tb clean \
-        reeval-constraints sweep-cs sweep-cb sweep-cu sweep-csu sweep-ct baseline-static eval-static summarize-static
+        reeval-constraints sweep-cs sweep-cb sweep-cu sweep-csu sweep-ct baseline-static eval-static summarize-static \
+        test-sr sr-calibrate sweep-sr sweep-sr-abl eval-sr figures-sr summarize-sr
 
 help: ## show this help
 	@grep -hE '^[a-z][a-z0-9-]*:.*?##' $(MAKEFILE_LIST) | sed -e 's/:.*##/\t/' | expand -t22
@@ -165,6 +166,35 @@ sweep-cu: ## Stage 4: success-triggered curriculum, 9 configs x 3 seeds (~50 min
 sweep-csu: ## Stages 2a+4 COMBINED: shaping + curriculum, 9 configs x 3 seeds (~50 min)
 	$(PY) scripts/sweep.py --configs 'configs/gridnav_csu_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
 
+# ---------------------------------------------------------------- PPO + Sibling Rivalry
+# Trott et al., NeurIPS 2019. See PPO_SR.md, docs/ppo_sr_implementation.md.
+# `ppo/` is NOT modified: ppo_sr/ is a separate package, like ppo_lag/.
+
+test-sr: ## the Sibling Rivalry spec (fast tests only)
+	$(PY) -m pytest tests/test_ppo_sr.py -q -m "not slow"
+
+sr-calibrate: ## measure the sibling separation rho, which is how sr.epsilon is chosen
+	@for m in easy medium hard; do $(PY) scripts/sr_calibrate.py --maze $$m --pairs 64 || exit 1; done
+
+sweep-sr: ## the full grid: 3 mazes x 4 arms x 5 seeds at 1.5M steps (~4h at 6-wide)
+	$(PY) scripts/sweep.py --configs 'configs/ppo_sr/sr_*.yaml' --seeds 1 2 3 4 5 \
+	    --jobs $(JOBS) --trainer ppo_sr.train --skip-existing
+
+sweep-sr-abl: ## epsilon and critic-conditioning ablations, hard maze, 3 seeds
+	$(PY) scripts/sweep.py --configs 'configs/ppo_sr/abl_*.yaml' --seeds 1 2 3 \
+	    --jobs $(JOBS) --trainer ppo_sr.train --skip-existing
+
+eval-sr: ## 500-episode greedy eval of every ppo_sr run
+	$(PY) scripts/eval_sr.py --runs 'runs/*__sr__*' --episodes 500 --seed 0
+
+figures-sr: ## learning curves + trajectory figures
+	$(PY) scripts/plot_sr.py --all --out figures/ppo_sr_curves.png
+	@for m in easy medium hard; do $(PY) scripts/plot_sr_trajectories.py --maze $$m || exit 1; done
+
+summarize-sr: ## the results tables for docs/ppo_sr_results.md
+	$(PY) scripts/summarize_sr.py
+	$(PY) scripts/summarize_sr.py --ablations
+
 sweep-ct: ## Stage 2b: time-indexed potential -- TEMPORAL families, out of current scope
 	$(PY) scripts/sweep.py --configs 'configs/gridnav_ct_*.yaml' --seeds $(SEEDS) --jobs $(JOBS) --skip-existing
 
@@ -209,3 +239,4 @@ tb: ## tensorboard over all runs
 
 clean: ## remove caches (leaves runs/ and figures/ alone)
 	find . -name __pycache__ -type d -prune -exec rm -rf {} + ; rm -rf .pytest_cache
+
