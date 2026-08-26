@@ -14,6 +14,7 @@ THREADS ?= 2
 NICE    ?= nice -n 10
 DEMO_EPISODES ?= 100
 BC_EPOCHS ?= 1500
+BC_EPOCHS_B ?= 400
 SEEDS   ?= 1 2 3
 
 export OMP_NUM_THREADS      = $(THREADS)
@@ -83,7 +84,7 @@ plot-pointmaze: ## ours vs SB3 vs random on PointMaze
 	    --out figures/pointmaze_ppo_vs_sb3.png
 
 # MuJoCo rendering needs a GL backend, and EGL here needs the GPUs VISIBLE -- test-sr-bc demos-sr diversity-sr bc-sr sweep-sr-bc eval-sr-bc \
-	eval-bc-only cases-sr-bc viewer-sr summarize-sr-bc track-a
+	eval-bc-only cases-sr-bc viewer-sr summarize-sr-bc track-a test-lidar mazes-b configs-b demos-b bc-b sweep-b eval-b track-b figures-b viewer-b
 # so these two targets deliberately undo the Makefile-wide CUDA lockout. They
 # render only; no tensor op ever touches the GPU. See GPU_NOTES.md.
 record-pointmaze: ## mp4 of the trained PointMaze policy.  make record-pointmaze CKPT='runs/PointMaze*ppo_pointmaze*1*/model.pt'
@@ -302,3 +303,44 @@ summarize-sr-bc: ## the Section A results table
 
 track-a: demos-sr diversity-sr bc-sr sweep-sr-bc eval-sr-bc eval-bc-only summarize-sr-bc ## the whole Track A pipeline
 
+# --------------------------------------------- TRACK B: obstacle-aware observation
+# A DIFFERENT EXPERIMENT from Track A, not an extension of it: the policy can see
+# obstacles, so its numbers answer a different question and belong in their own table.
+# Checkpoints do not cross the boundary -- the observation widths differ and
+# `load_state_dict(strict=True)` refuses, which is the intended guard.
+
+test-lidar: ## the wall-ranging observation spec
+	$(PY) -m pytest tests/test_lidar.py tests/test_test_mazes.py -q
+
+mazes-b: ## generate + validate the maze bank -> ppo_sr/test_mazes.py
+	$(PY) scripts/make_test_mazes.py --target 30 --seed 0 --max-attempts 300 --horizon 400
+
+configs-b: ## the four Track B arms, from one shared base
+	$(PY) scripts/make_obs_configs.py
+
+demos-b: ## planner demonstrations across every map in the bank
+	$(PY) -c "from ppo_sr.test_mazes import SPLIT; \
+	    print('\n'.join(f'{m} 200' for m in SPLIT['train'])); \
+	    print('\n'.join(f'{m} 100' for m in SPLIT['test'] + SPLIT['val']))" \
+	    | xargs -P $(JOBS) -n 2 scripts/gen_demos_one.sh
+
+bc-b: ## BC on the 20-map training mixture
+	$(PY) -m bc.train --dataset $(wildcard data/obs/demos__*__expert.npz) \
+	    --out runs/bcobs__bank/model.pt --epochs $(BC_EPOCHS_B) --batch-size 512 \
+	    --lr 1e-3 --val-frac 0.1 --seed 0
+
+sweep-b: ## 4 arms x 3 seeds on the 20-map bank
+	$(PY) scripts/sweep.py --configs 'configs/ppo_sr/*obs_*.yaml' --seeds 1 2 3 \
+	    --jobs $(JOBS) --trainer ppo_sr.train --skip-existing
+
+eval-b: ## every Track B checkpoint on the UNSEEN test maps
+	$(PY) scripts/eval_bank.py --runs 'runs/*__*obs_*__*__sr__*' --split test --episodes 500
+
+figures-b: ## the maze-bank contact sheet and difficulty histogram
+	$(PY) scripts/plot_bank.py
+
+viewer-b: ## matched rollouts across the unseen test maps -> the artifact
+	$(PY) scripts/rollout_bank.py --split test --episodes 8 --out artifacts/src/obs_bank.json
+	$(PY) artifacts/src/build_sr.py
+
+track-b: mazes-b configs-b demos-b bc-b sweep-b eval-b ## the whole Track B pipeline

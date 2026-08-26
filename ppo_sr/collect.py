@@ -114,8 +114,34 @@ def make_sr_vector_env(args, run_name: str) -> gym.vector.VectorEnv:
     comes from `ppo.utils.make_env` verbatim, so the SR arms and a vanilla PPO run see
     byte-identical environments.
     """
+    # MAZE BANK (Track B). When `args.maze_bank` is non-empty, sub-envs are handed
+    # DIFFERENT layouts so one policy trains across many geometries at once.
+    #
+    # The assignment is by PAIR, not by sub-env: Sibling Rivalry pairs sub-envs 2i and
+    # 2i+1 and requires them to be the same task -- `_assert_pairs_match` checks the raw
+    # start and goal agree on every reset. Giving pair p the maze `bank[p % len(bank)]`
+    # keeps both members on the same map with the same seed, so the pairing invariant is
+    # untouched and the ONLY thing that changed is the environment distribution. That is
+    # the same category of change the week-3 audit classes as PPO-preserving (a reset
+    # distribution, not a learning rule).
+    #
+    # Empty bank => this block does nothing and the vector env is byte-identical.
+    bank = list(getattr(args, "maze_bank", []) or [])
+    if bank:
+        from copy import deepcopy
+
+        from ppo_sr.test_mazes import maze_map as bank_map
+
+        def _make(i):
+            a = deepcopy(args)
+            a.env_kwargs = {**dict(args.env_kwargs), "maze_map": bank_map(bank[(i // 2) % len(bank)])}
+            return RawState(make_env(a, i, run_name)())
+    else:
+        def _make(i):
+            return RawState(make_env(args, i, run_name)())
+
     envs = gym.vector.SyncVectorEnv(
-        [(lambda i=i: RawState(make_env(args, i, run_name)())) for i in range(args.num_envs)],
+        [(lambda i=i: _make(i)) for i in range(args.num_envs)],
         autoreset_mode=AutoresetMode.SAME_STEP,
     )
     envs = gym.wrappers.vector.RecordEpisodeStatistics(envs)

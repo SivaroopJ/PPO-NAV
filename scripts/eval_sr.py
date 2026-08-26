@@ -61,7 +61,7 @@ class _ObsNormalizer:
 
 
 def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = True,
-             config: str | None = None) -> dict:
+             config: str | None = None, env_kwargs_override: dict | None = None) -> dict:
     import gymnasium_robotics
 
     from envs.adapters import adapt_observations
@@ -72,6 +72,11 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
     a = ckpt["args"]
 
     env_id, env_kwargs = a["env_id"], dict(a["env_kwargs"])
+    if env_kwargs_override:
+        # Used by scripts/eval_bank.py to walk a whole split. Scoring a policy on
+        # geometry it did not train on is the POINT there, so this is explicit and
+        # recorded in the output rather than inferred.
+        env_kwargs = dict(env_kwargs_override)
     if config:
         # A checkpoint that does not name its own maze -- or one being deliberately
         # scored on a DIFFERENT maze (transfer) -- takes the task from a config
@@ -84,7 +89,13 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
         env_kwargs = raw.get("env_kwargs", env_kwargs)
         print(f"  [--config {config}] task overridden -> {env_id} "
               f"maze={raw.get('maze', '?')}")
-    env = adapt_observations(gym.make(env_id, **env_kwargs))
+    _inner = gym.make(env_id, **env_kwargs)
+    _lid = a.get("lidar") or {}
+    if _lid.get("enabled"):
+        from envs.lidar import LidarConfig, LidarObservationWrapper
+
+        _inner = LidarObservationWrapper(_inner, LidarConfig(**_lid))
+    env = adapt_observations(_inner)
     obs_dim = int(np.prod(env.observation_space.shape))
     n_act = env.action_space.shape[0]
     agent = ActorCritic(obs_dim, n_act, continuous=True)
@@ -172,6 +183,7 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
     out["min_clearance_deciles"] = [float(v) for v in np.percentile(mc, np.arange(0, 101, 10))]
     out["env_id_evaluated"] = env_id
     out["config_override"] = config or ""
+    out["env_kwargs_overridden"] = bool(env_kwargs_override)
     return out
 
 

@@ -121,6 +121,15 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
 
             env = ContinuousConstraintWrapper(env, args.cconstraint)
 
+        # Wall ranging goes OUTSIDE the constraint wrapper and still inside
+        # adapt_observations, so the flattened layout is
+        #     obs[0:8] pos|goal|pos|vel | obs[8:8+n_rays] rays | constraint features
+        # and the 8-float prefix every checkpoint and every planner slice depends on is
+        # untouched. Constructed ONLY when enabled -- see envs/lidar.py.
+        if getattr(args, "lidar", None) is not None and args.lidar.enabled:
+            from envs.lidar import LidarObservationWrapper
+
+            env = LidarObservationWrapper(env, args.lidar)
 
         if args.curriculum.enabled:
             knob = args.curriculum.knob

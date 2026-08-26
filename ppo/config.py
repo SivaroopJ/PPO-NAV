@@ -28,6 +28,7 @@ import yaml
 
 from envs.continuous_constraints import ContinuousConstraintConfig
 from envs.grid_nav import GridNavConfig
+from envs.lidar import LidarConfig
 from envs.wrappers import CURRICULUM_KNOBS
 
 
@@ -233,6 +234,12 @@ class Args:
     from `env.constraint`, which is GridNav's and is nested inside `GridNavConfig`
     because it is part of that env's own config object. This one is a wrapper
     applied by `make_env`, so it belongs on `Args`."""
+    lidar: LidarConfig = field(default_factory=LidarConfig)
+    """Wall-ranging observation for CONTINUOUS envs -- the Track B channel. OFF by
+    default, and off means the wrapper is never constructed, so every run predating it
+    is byte-identical. Turning it ON WIDENS THE OBSERVATION from 8 to 8 + n_rays, which
+    makes checkpoints mutually unloadable across the boundary; that refusal is the
+    intended guard, not a nuisance. See envs/lidar.py."""
     """NEW. Success-triggered difficulty ramp; `curriculum.knob` empty = off, and
     off means the wrapper is never constructed. tyro exposes these as
     --curriculum.knob, --curriculum.start, ..."""
@@ -276,6 +283,20 @@ class Args:
             self.curriculum = CurriculumConfig(**self.curriculum)
         self.curriculum.validate()
         self.cconstraint.validate()
+        if isinstance(self.lidar, dict):  # a dict from YAML, as for `cconstraint`
+            self.lidar = _merge(LidarConfig(), self.lidar)
+        self.lidar.validate()
+        if self.lidar.enabled and not self.env_id.startswith(("PointMaze", "AntMaze")):
+            raise ValueError(
+                f"lidar.enabled needs a maze geometry to range against; env_id "
+                f"{self.env_id!r} has none"
+            )
+        if self.lidar.enabled and not self.normalize_obs:
+            # The rays are already in [0, 1] but the 8-float prefix is not, and mixing
+            # raw positions with normalised rays is the input-scale bug that cost this
+            # project -160 -> -1300 once already.
+            print("[ppo] NOTE: lidar.enabled with normalize_obs=false -- the ray channel "
+                  "is in [0, 1] while position and velocity are not.")
         if (
             self.cconstraint.shape == "potential"
             and self.cconstraint.shaping_gamma != self.gamma

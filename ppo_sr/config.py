@@ -126,6 +126,12 @@ class SRArgs(Args):
 
     sr: SRConfig = field(default_factory=SRConfig)
 
+    maze_bank: list[str] = field(default_factory=list)
+    """Track B: names from `ppo_sr.test_mazes.MAZES` to train across simultaneously.
+    Empty (the default) means the single layout in `env_kwargs.maze_map`, i.e. every
+    Track A run is unaffected. Sub-env PAIRS are assigned round-robin over the bank, so
+    sibling pairing survives -- see `ppo_sr/collect.py::make_sr_vector_env`."""
+
     maze: str = ""
     """Difficulty name from `ppo_sr.mazes.MAZES` (easy/medium/hard). Purely
     documentary -- the map itself travels in `env_kwargs.maze_map`, because that is
@@ -166,6 +172,22 @@ class SRArgs(Args):
                 "reward_mode 'geodesic_progress' needs a maze geometry to plan over; "
                 f"env_id {self.env_id!r} has none"
             )
+
+        if self.maze_bank:
+            from ppo_sr.test_mazes import MAZES as _BANK
+
+            unknown = [m for m in self.maze_bank if m not in _BANK]
+            if unknown:
+                raise ValueError(f"maze_bank names not in the bank: {unknown}")
+            # Fewer pairs than mazes means some bank entries are never visited, which
+            # would make the training distribution silently narrower than the config says.
+            if self.num_envs // 2 < len(self.maze_bank):
+                raise ValueError(
+                    f"maze_bank has {len(self.maze_bank)} mazes but num_envs="
+                    f"{self.num_envs} gives only {self.num_envs // 2} sibling pairs; "
+                    f"{len(self.maze_bank) - self.num_envs // 2} maze(s) would never be "
+                    f"visited. Raise num_envs or shrink the bank."
+                )
 
         if self.maze and self.maze not in ("easy", "medium", "hard"):
             raise ValueError(f"maze must be easy/medium/hard or empty, got {self.maze!r}")
