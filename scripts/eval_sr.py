@@ -60,7 +60,8 @@ class _ObsNormalizer:
         return np.clip((obs - mean) / np.sqrt(var + 1e-8), -10.0, 10.0).astype(np.float32)
 
 
-def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = True) -> dict:
+def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = True,
+             config: str | None = None) -> dict:
     import gymnasium_robotics
 
     from envs.adapters import adapt_observations
@@ -70,7 +71,20 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
     ckpt = torch.load(checkpoint, weights_only=False)
     a = ckpt["args"]
 
-    env = adapt_observations(gym.make(a["env_id"], **a["env_kwargs"]))
+    env_id, env_kwargs = a["env_id"], dict(a["env_kwargs"])
+    if config:
+        # A checkpoint that does not name its own maze -- or one being deliberately
+        # scored on a DIFFERENT maze (transfer) -- takes the task from a config
+        # instead. Printed, never silent: evaluating a policy on geometry it was not
+        # trained on is a legitimate experiment and an easy accident, and the two
+        # must not look alike in the output.
+        import yaml
+        raw = yaml.safe_load(Path(config).read_text())
+        env_id = raw.get("env_id", env_id)
+        env_kwargs = raw.get("env_kwargs", env_kwargs)
+        print(f"  [--config {config}] task overridden -> {env_id} "
+              f"maze={raw.get('maze', '?')}")
+    env = adapt_observations(gym.make(env_id, **env_kwargs))
     obs_dim = int(np.prod(env.observation_space.shape))
     n_act = env.action_space.shape[0]
     agent = ActorCritic(obs_dim, n_act, continuous=True)
@@ -94,6 +108,14 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
         prev = np.asarray(u.data.qpos[:2], float).copy()
         ret = path = 0.0
         contacts_mujoco = contacts_geom = steps = 0
+        # MINIMUM OBSTACLE CLEARANCE. The signed distance is already computed every
+        # step for the geometric collision proxy, so tracking its per-episode minimum
+        # is free. It is reported because a collision RATE is a threshold crossing and
+        # therefore blind above the threshold: two policies that never touch a wall can
+        # differ by a factor of three in how close they come, and that margin is
+        # exactly what a demonstration-initialised policy is supposed to buy.
+        min_clear = float("inf")
+        clear_sum = 0.0
         done = False
         while not done:
             act = agent.act(norm(obs), deterministic=deterministic)
@@ -102,8 +124,11 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
             ret += float(r)
             path += float(np.linalg.norm(xy - prev))
             prev = xy.copy()
+            sd = float(signed_distance(xy, walls))
+            min_clear = min(min_clear, sd)
+            clear_sum += sd
             contacts_mujoco += int(u.data.ncon > 1)
-            contacts_geom += int(signed_distance(xy, walls) <= BALL_CONTACT)
+            contacts_geom += int(sd <= BALL_CONTACT)
             steps += 1
             done = term or trunc
         d_final = float(np.linalg.norm(prev - goal))
@@ -111,6 +136,7 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
             ret=ret, length=steps, success=float(d_final <= delta), d_final=d_final,
             path=path, coll_steps=contacts_mujoco / steps,
             coll_steps_geom=contacts_geom / steps, coll_any=float(contacts_mujoco > 0),
+            min_clear=min_clear, mean_clear=clear_sum / steps,
         ))
     env.close()
 
@@ -137,10 +163,15 @@ def evaluate(checkpoint: Path, episodes: int, seed: int, deterministic: bool = T
         ("collision_step_rate", "coll_steps"),
         ("collision_step_rate_geom", "coll_steps_geom"),
         ("collision_ep_rate", "coll_any"),
+        ("min_clearance", "min_clear"), ("mean_clearance", "mean_clear"),
     ]:
         m, s = agg(key)
         out[f"mean_{name}" if name not in ("success_rate",) else name] = m
         out[f"std_{name}"] = s
+    mc = np.array([r["min_clear"] for r in rows], float)
+    out["min_clearance_deciles"] = [float(v) for v in np.percentile(mc, np.arange(0, 101, 10))]
+    out["env_id_evaluated"] = env_id
+    out["config_override"] = config or ""
     return out
 
 
@@ -153,6 +184,10 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--sampling", action="store_true", help="sample instead of the mean")
     ap.add_argument("--out-name", default="eval_sr.json")
+    ap.add_argument("--config", default=None,
+                    help="YAML supplying env_id/env_kwargs, overriding the checkpoint's. "
+                         "Needed for a BC checkpoint that names no maze, and for "
+                         "deliberate transfer evaluation.")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
 
@@ -168,7 +203,8 @@ def main() -> None:
         if not ck.exists():
             print(f"skip (no checkpoint): {ck}")
             continue
-        res = evaluate(ck, a.episodes, a.seed, deterministic=not a.sampling)
+        res = evaluate(ck, a.episodes, a.seed, deterministic=not a.sampling,
+                       config=a.config)
         (ck.parent / a.out_name).write_text(json.dumps(res, indent=2))
         if not a.quiet:
             print(
@@ -177,7 +213,8 @@ def main() -> None:
                 f"len {res['mean_length']:.1f}  d_final {res['mean_final_distance']:.3f}  "
                 f"path {res['mean_path_length']:.2f}  "
                 f"coll_step {res['mean_collision_step_rate']:.3f}  "
-                f"coll_ep {res['mean_collision_ep_rate']:.3f}"
+                f"coll_ep {res['mean_collision_ep_rate']:.3f}  "
+                f"minclr {res['mean_min_clearance']:.3f}"
             )
 
 

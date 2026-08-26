@@ -1,0 +1,384 @@
+<title>Wall Contact Viewer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root{
+  --ground:#F1EFE9; --panel:#FBFAF7; --edge:#D8D3C8; --edge-soft:#E7E3DA;
+  --wall:#CFCABD; --wall-line:#B3AC9C;
+  --fg:#1A1D1B; --fg-2:#4C534E; --fg-3:#7B837C;
+  --sr:#B8541F; --bcsr:#1F6F7C; --expert:#6B7A82; --ppo:#8A6D2F; --bcppo:#4C6B8A; --bc:#7A5C86; --bc8:#A8734F;
+  --fault:#D6321F; --goal:#3F8A5C;
+  --grid:rgba(26,29,27,.07);
+}
+:root:not([data-theme="light"]){ @media (prefers-color-scheme: dark){
+  --ground:#0D1214; --panel:#141B1E; --edge:#263136; --edge-soft:#1D272B;
+  --wall:#202A2E; --wall-line:#334248;
+  --fg:#E6EDEA; --fg-2:#9BAAA6; --fg-3:#6B7B78;
+  --sr:#E0803F; --bcsr:#49BACB; --expert:#93A5AD; --ppo:#C9A44F; --bcppo:#7BA3CC; --bc:#B18AC0; --bc8:#D0A183;
+  --fault:#FF5C46; --goal:#5FBF87;
+  --grid:rgba(230,237,234,.06);
+}}
+:root[data-theme="dark"]{
+  --ground:#0D1214; --panel:#141B1E; --edge:#263136; --edge-soft:#1D272B;
+  --wall:#202A2E; --wall-line:#334248;
+  --fg:#E6EDEA; --fg-2:#9BAAA6; --fg-3:#6B7B78;
+  --sr:#E0803F; --bcsr:#49BACB; --expert:#93A5AD; --ppo:#C9A44F; --bcppo:#7BA3CC; --bc:#B18AC0; --bc8:#D0A183;
+  --fault:#FF5C46; --goal:#5FBF87;
+  --grid:rgba(230,237,234,.06);
+}
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--ground); color:var(--fg);
+  font-family:"IBM Plex Sans",system-ui,-apple-system,sans-serif;
+  font-size:14px; line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1440px;margin:0 auto;padding:28px 24px 56px}
+
+header{display:flex;flex-wrap:wrap;align-items:flex-end;gap:20px;
+  border-bottom:1px solid var(--edge);padding-bottom:18px;margin-bottom:22px}
+h1{font-family:Archivo,system-ui,sans-serif;font-weight:700;font-size:clamp(26px,3.4vw,40px);
+  letter-spacing:-.025em;margin:0;line-height:1;text-wrap:balance}
+.sub{color:var(--fg-2);max-width:62ch;margin:8px 0 0;font-size:14.5px}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:10.5px;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--fg-3);margin:0 0 10px}
+.hdr-right{margin-left:auto;display:flex;gap:8px;align-items:center}
+
+button,select{font:inherit;color:inherit;background:var(--panel);
+  border:1px solid var(--edge);border-radius:3px;padding:6px 11px;cursor:pointer}
+button:hover,select:hover{border-color:var(--fg-3)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--bcsr);outline-offset:2px}
+button[aria-pressed="true"]{background:var(--fg);color:var(--ground);border-color:var(--fg)}
+.seg{display:flex;border:1px solid var(--edge);border-radius:3px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--edge)}
+.seg button:last-child{border-right:0}
+
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr) 230px;gap:20px;align-items:start}
+@media(max-width:1100px){.layout{grid-template-columns:1fr}}
+
+.panel{background:var(--panel);border:1px solid var(--edge-soft);border-radius:4px;padding:14px}
+.panel h2{font-family:Archivo,sans-serif;font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--fg-3);margin:0 0 12px;font-weight:600}
+
+/* arm rail: each row is a legend swatch AND a toggle AND a stat readout */
+.arm{display:grid;grid-template-columns:12px 1fr auto;gap:9px;align-items:center;
+  width:100%;text-align:left;background:none;border:0;border-radius:3px;padding:7px 6px;margin:0 0 1px}
+.arm:hover{background:var(--edge-soft)}
+.arm[aria-pressed="false"]{opacity:.34}
+.arm .sw{width:12px;height:12px;border-radius:2px}
+.arm .nm{font-size:13px;font-weight:500;line-height:1.25}
+.arm .st{font-family:"IBM Plex Mono",monospace;font-size:10.5px;color:var(--fg-3);
+  font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.arm .st b{color:var(--fault);font-weight:600}
+.arm .st u{text-decoration:none;font-weight:600}
+.arm .st u.ok{color:var(--goal)} .arm .st u.no{color:var(--fault)}
+.arm .st .dim{color:var(--fg-3);font-weight:400}
+
+figure{margin:0;background:var(--panel);border:1px solid var(--edge-soft);border-radius:4px;padding:12px}
+canvas{width:100%;height:auto;display:block;border-radius:2px}
+.transport{display:flex;align-items:center;gap:12px;margin-top:12px}
+.transport input[type=range]{flex:1;accent-color:var(--bcsr)}
+.tick{font-family:"IBM Plex Mono",monospace;font-size:11.5px;color:var(--fg-2);
+  font-variant-numeric:tabular-nums;min-width:78px}
+.play{width:40px}
+
+/* episode strip */
+.eplist{display:flex;flex-direction:column;gap:2px;max-height:520px;overflow-y:auto}
+.ep{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;
+  background:none;border:0;border-left:3px solid transparent;border-radius:0 3px 3px 0;
+  padding:6px 8px;text-align:left;font-family:"IBM Plex Mono",monospace;font-size:11.5px;
+  font-variant-numeric:tabular-nums;color:var(--fg-2)}
+.ep:hover{background:var(--edge-soft)}
+.ep[aria-pressed="true"]{background:var(--edge-soft);border-left-color:var(--fg);color:var(--fg)}
+.badge{font-family:Archivo,sans-serif;font-weight:700;font-size:10px;letter-spacing:.06em;
+  padding:2px 5px;border-radius:2px;background:var(--edge);color:var(--fg-2)}
+.badge.C{background:var(--goal);color:#fff}
+.badge.B{background:var(--fault);color:#fff}
+.badge.D{background:var(--sr);color:#fff}
+.hits{color:var(--fault);font-weight:600}
+.ep i.ok{color:var(--goal);font-style:normal;font-weight:700}
+.ep i.no{color:var(--fault);font-style:normal;font-weight:700}
+
+.meta{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--fg-3);
+  margin:8px 0 0;letter-spacing:.02em}
+.note{color:var(--fg-3);font-size:12px;line-height:1.55;margin:14px 0 0;max-width:60ch}
+.note strong{color:var(--fg-2);font-weight:600}
+code{font-family:"IBM Plex Mono",monospace;font-size:.92em;color:var(--fg-2)}
+.legend-note{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;
+  font-family:"IBM Plex Mono",monospace;font-size:10.5px;color:var(--fg-3)}
+.legend-note span{display:flex;align-items:center;gap:5px}
+.dotf{width:8px;height:8px;border-radius:50%;background:var(--fault)}
+.dotg{width:9px;height:9px;border-radius:50%;background:var(--goal);opacity:.5}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="wrap">
+<header>
+  <div>
+    <p class="eyebrow">PointMaze · MuJoCo · 8-dimensional observation</p>
+    <h1>Wall Contact Viewer</h1>
+    <p class="sub">Every policy replayed on the <em>same</em> evaluation seeds, so the start,
+      the goal and the maze are identical and the only thing that differs is the policy.
+      A cross marks a step where MuJoCo reported a wall contact.
+      <strong>Track&nbsp;A</strong> maps give the policy 8 floats and no obstacle information;
+      <strong>Track&nbsp;B</strong> maps add 16 wall-range rays and are <em>unseen during
+      training</em>. The two are different experiments — compare within a track, never across.</p>
+  </div>
+  <div class="hdr-right">
+    <span id="obsbadge" class="badge" title="observation space"></span>
+    <select id="maze" aria-label="Maze"></select>
+    <div class="seg" role="group" aria-label="View mode">
+      <button id="mOver" aria-pressed="true">Overlay</button>
+      <button id="mSide" aria-pressed="false">Side by side</button>
+    </div>
+    <button id="theme" aria-label="Toggle theme">◐</button>
+  </div>
+</header>
+
+<div class="layout">
+  <div>
+    <div class="panel">
+      <h2>Policies</h2>
+      <div id="arms"></div>
+      <div class="legend-note">
+        <span><i class="dotf"></i> wall contact</span>
+        <span><i class="dotg"></i> goal ball, r = 0.45</span>
+      </div>
+    </div>
+    <p class="note"><strong>A run ends the instant it enters the goal ball</strong>, so a
+      success stops on the rim — never at the centre. That is why a reached goal can look
+      like a near miss. The endpoint says which: <b style="color:var(--goal)">○ ring =
+      reached</b>, <b style="color:var(--fault)">— bar = missed</b>.<br><br>
+      <strong>The disc is drawn at its true radius</strong> (0.1 world units, the MuJoCo
+      sphere), so wall contact is something you can see rather than infer.</p>
+  </div>
+
+  <figure>
+    <canvas id="cv" width="1200" height="760"></canvas>
+    <p class="meta" id="meta"></p>
+    <div class="transport">
+      <button class="play" id="play" aria-label="Play or pause">▶</button>
+      <input id="scrub" type="range" min="0" max="100" value="0" aria-label="Timestep">
+      <span class="tick" id="tick">t 0 / 0</span>
+      <select id="speed" aria-label="Playback speed">
+        <option value="1">1×</option><option value="2" selected>2×</option>
+        <option value="4">4×</option><option value="8">8×</option>
+      </select>
+    </div>
+  </figure>
+
+  <div class="panel">
+    <h2>Episodes</h2>
+    <div class="eplist" id="eplist"></div>
+    <p class="note" style="margin-top:12px">
+      <strong>B</strong> PPO-SR reaches the goal but collides.<br>
+      <strong>C</strong> BC→PPO-SR is safe where PPO-SR collided.<br>
+      <strong>D</strong> PPO-SR succeeds, BC→PPO-SR fails.
+    </p>
+  </div>
+</div>
+</div>
+
+<script>
+const DATA = /*__DATA__*/null;
+const COL = {expert:'--expert', bc:'--bc', bc8:'--bc8', ppo:'--ppo', ppo_sr:'--sr',
+             bc_ppo:'--bcppo', bc_ppo_sr:'--bcsr'};
+const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+const mazes = Object.keys(DATA);
+let maze = mazes.includes('hard') ? 'hard' : mazes[0];
+let mode = 'overlay', ep = 0, t = 0, playing = false, last = 0, speed = 2;
+const on = {};
+
+const $ = id => document.getElementById(id);
+const selMaze = $('maze'), cv = $('cv'), ctx = cv.getContext('2d');
+
+mazes.forEach(m => { const o = document.createElement('option'); o.value = o.textContent = m; selMaze.append(o); });
+selMaze.value = maze;
+
+function arms(){ return DATA[maze].arms; }
+function armByKey(k){ return arms().find(a => a.key === k); }
+
+function classify(i){
+  const sr = armByKey('ppo_sr'), bc = armByKey('bc_ppo_sr');
+  if(!sr || !bc) return '';
+  const a = sr.episodes[i], b = bc.episodes[i];
+  if(!a || !b) return '';
+  if(a.success && !b.success) return 'D';
+  if(a.success && b.success && a.contacts > 0 && b.contacts === 0) return 'C';
+  if(a.success && a.contacts > 0) return 'B';
+  if(a.success && b.success) return 'A';
+  return '';
+}
+
+function buildArms(){
+  const box = $('arms'); box.innerHTML = '';
+  arms().forEach(a => {
+    if(!(a.key in on)) on[a.key] = ['ppo_sr','bc_ppo_sr','expert'].includes(a.key);
+    if(a.key === 'bc8' && !('bc8' in on)) on.bc8 = false;
+    const b = document.createElement('button');
+    b.className = 'arm'; b.setAttribute('aria-pressed', on[a.key]);
+    const e = a.episodes[ep] || {contacts:0, success:0};
+    b.innerHTML = `<i class="sw" style="background:${cssv(COL[a.key])}"></i>
+      <span class="nm">${a.label}</span>
+      <span class="st">${e.success ? '<u class="ok">reached</u>' : '<u class="no">missed</u>'} · ${
+        e.contacts ? `<b>${e.contacts} hit${e.contacts>1?'s':''}</b>` : '0 hit'}
+        <br><span class="dim">${(a.success*100).toFixed(0)}% over ${a.episodes.length} eps</span></span>`;
+    b.onclick = () => { on[a.key] = !on[a.key]; b.setAttribute('aria-pressed', on[a.key]); draw(); };
+    box.append(b);
+  });
+}
+
+function buildEps(){
+  const box = $('eplist'); box.innerHTML = '';
+  const n = DATA[maze].episodes;
+  for(let i = 0; i < n; i++){
+    const c = classify(i), sr = armByKey('ppo_sr'), bc = armByKey('bc_ppo_sr');
+    const h = (sr?.episodes[i]?.contacts ?? 0), h2 = (bc?.episodes[i]?.contacts ?? 0);
+    const b = document.createElement('button');
+    b.className = 'ep'; b.setAttribute('aria-pressed', i === ep);
+    const ok1 = sr?.episodes[i]?.success, ok2 = bc?.episodes[i]?.success;
+    const gl = v => v === undefined ? '·' : (v ? '<i class="ok">✓</i>' : '<i class="no">✗</i>');
+    b.innerHTML = `<span class="badge ${c}">${c || '·'}</span>
+      <span>ep ${String(i).padStart(2,'0')} ${gl(ok1)}${gl(ok2)}</span>
+      <span>${h?`<i class="hits">${h}</i>`:'0'}→${h2?`<i class="hits">${h2}</i>`:'0'}</span>`;
+    b.onclick = () => { ep = i; t = 0; sync(); };
+    box.append(b);
+  }
+}
+
+function maxT(){
+  return Math.max(...arms().filter(a => on[a.key])
+    .map(a => (a.episodes[ep]?.xy.length ?? 1) - 1), 1);
+}
+
+function bounds(){
+  const w = DATA[maze].walls;
+  return {x0:Math.min(...w.map(b=>b[0])), y0:Math.min(...w.map(b=>b[1])),
+          x1:Math.max(...w.map(b=>b[2])), y1:Math.max(...w.map(b=>b[3]))};
+}
+
+function panel(px, py, pw, ph, keys, title){
+  const B = bounds(), W = B.x1-B.x0, H = B.y1-B.y0;
+  const pad = 14, s = Math.min((pw-2*pad)/W, (ph-2*pad-(title?18:0))/H);
+  const ox = px + (pw - W*s)/2, oy = py + (title?18:0) + (ph-(title?18:0) - H*s)/2;
+  // world y grows upward; canvas y grows down
+  const X = x => ox + (x-B.x0)*s, Y = y => oy + (B.y1-y)*s;
+
+  if(title){
+    ctx.fillStyle = cssv('--fg-3');
+    ctx.font = '600 11px Archivo, sans-serif';
+    ctx.fillText(title.toUpperCase(), px+pad, py+12);
+  }
+  // walls
+  ctx.fillStyle = cssv('--wall'); ctx.strokeStyle = cssv('--wall-line'); ctx.lineWidth = 1;
+  DATA[maze].walls.forEach(([a,b,c,d]) => {
+    ctx.beginPath(); ctx.rect(X(a), Y(d), (c-a)*s, (d-b)*s); ctx.fill(); ctx.stroke();
+  });
+  // GOAL. The ball is drawn at its true radius (0.45) AND its centre is marked, because
+  // PointMaze terminates the moment the agent ENTERS the ball -- so every success stops on
+  // the rim, never at the centre. Without the centre dot a success looks like a near-miss.
+  const e0 = arms()[0].episodes[ep];
+  if(e0){
+    ctx.beginPath(); ctx.arc(X(e0.goal[0]), Y(e0.goal[1]), DATA[maze].delta*s, 0, 7);
+    ctx.fillStyle = cssv('--goal'); ctx.globalAlpha = .14; ctx.fill(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = cssv('--goal'); ctx.setLineDash([3,3]); ctx.lineWidth = 1.2;
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(X(e0.goal[0]), Y(e0.goal[1]), 2.6, 0, 7);
+    ctx.fillStyle = cssv('--goal'); ctx.fill();
+  }
+  keys.forEach(k => {
+    const a = armByKey(k), e = a?.episodes[ep];
+    if(!e) return;
+    const col = cssv(COL[k]);
+    const upto = Math.min(t, e.xy.length-1);
+    ctx.strokeStyle = col; ctx.lineWidth = 1.9; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.globalAlpha = .32;
+    ctx.beginPath(); e.xy.forEach((p,i)=> i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    for(let i=0;i<=upto;i++){ const p=e.xy[i]; i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])); }
+    ctx.stroke();
+    // contacts revealed as the replay reaches them
+    ctx.strokeStyle = cssv('--fault'); ctx.lineWidth = 1.7;
+    for(let i=0;i<Math.min(upto, e.hit.length);i++){
+      if(!e.hit[i]) continue;
+      const p = e.xy[i+1], r = 3.4;
+      ctx.beginPath();
+      ctx.moveTo(X(p[0])-r,Y(p[1])-r); ctx.lineTo(X(p[0])+r,Y(p[1])+r);
+      ctx.moveTo(X(p[0])+r,Y(p[1])-r); ctx.lineTo(X(p[0])-r,Y(p[1])+r);
+      ctx.stroke();
+    }
+    // the agent, at its TRUE radius
+    const p = e.xy[upto];
+    ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 0.1*s, 0, 7);
+    ctx.fillStyle = col; ctx.fill();
+    ctx.strokeStyle = cssv('--panel'); ctx.lineWidth = 1.2; ctx.stroke();
+    // OUTCOME, once the replay has run out. A ring for reached, a bar for did not --
+    // the shape carries it, not only the colour.
+    if(upto >= e.xy.length-1){
+      const R = 0.1*s + 4;
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = cssv(e.success ? '--goal' : '--fault');
+      ctx.beginPath();
+      if(e.success){ ctx.arc(X(p[0]), Y(p[1]), R, 0, 7); }
+      else { ctx.moveTo(X(p[0])-R, Y(p[1])); ctx.lineTo(X(p[0])+R, Y(p[1])); }
+      ctx.stroke();
+    }
+  });
+}
+
+function draw(){
+  const r = cv.getBoundingClientRect();
+  cv.height = Math.round(cv.width * (mode==='side' ? 0.42 : 0.62));
+  ctx.fillStyle = cssv('--panel'); ctx.fillRect(0,0,cv.width,cv.height);
+  const live = arms().filter(a=>on[a.key]).map(a=>a.key);
+  if(mode === 'side'){
+    const pair = ['ppo_sr','bc_ppo_sr'].filter(k=>live.includes(k));
+    const ks = pair.length ? pair : live.slice(0,2);
+    const w = cv.width/Math.max(ks.length,1);
+    ks.forEach((k,i)=> panel(i*w, 0, w, cv.height, [k], armByKey(k).label));
+    ctx.strokeStyle = cssv('--edge'); ctx.lineWidth = 1;
+    for(let i=1;i<ks.length;i++){ ctx.beginPath(); ctx.moveTo(i*w,10); ctx.lineTo(i*w,cv.height-10); ctx.stroke(); }
+  } else {
+    panel(0,0,cv.width,cv.height,live,'');
+  }
+  const D = DATA[maze];
+  $('obsbadge').textContent = `${D.obs_dim}-d obs`;
+  $('meta').textContent = D.track === 'B'
+    ? `Track B · ${D.family} · tier ${D.tier} · trap ratio ${D.trap}\u00d7 · ${D.split} split (UNSEEN in training) · ${D.walls.length} wall cells`
+    : `Track A · hand-built · 1 start cell, 1 goal cell (\u00b10.25 jitter) · ${D.walls.length} wall cells`;
+  $('tick').textContent = `t ${t} / ${maxT()}`;
+  $('scrub').max = maxT(); $('scrub').value = t;
+  if(r){/* keeps layout read, no-op */}
+}
+
+function sync(){ buildArms(); buildEps(); draw(); }
+
+function loop(ts){
+  if(playing){
+    if(ts - last > 34/speed){
+      last = ts; t++;
+      if(t > maxT()){ t = 0; }
+      draw();
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+$('play').onclick = e => { playing = !playing; e.target.textContent = playing ? '❚❚' : '▶'; };
+$('scrub').oninput = e => { t = +e.target.value; playing = false; $('play').textContent = '▶'; draw(); };
+$('speed').onchange = e => speed = +e.target.value;
+selMaze.onchange = e => { maze = e.target.value; ep = 0; t = 0; sync(); };
+$('mOver').onclick = () => { mode='overlay'; $('mOver').setAttribute('aria-pressed',true); $('mSide').setAttribute('aria-pressed',false); draw(); };
+$('mSide').onclick = () => { mode='side'; $('mSide').setAttribute('aria-pressed',true); $('mOver').setAttribute('aria-pressed',false); draw(); };
+$('theme').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const dark = cur ? cur==='dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+  sync();
+};
+addEventListener('resize', draw);
+sync();
+requestAnimationFrame(loop);
+</script>

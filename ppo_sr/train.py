@@ -51,7 +51,7 @@ import torch.optim as optim
 from ppo.buffer import compute_gae
 from ppo.config import save_config
 from ppo.core import explained_variance
-from ppo.utils import Logger, obs_rms_state, setup_runtime
+from ppo.utils import Logger, _normalize_obs_wrappers, obs_rms_state, setup_runtime
 from ppo_sr.collect import PairedEpisodeCollector, make_sr_vector_env, relabel_and_select
 from ppo_sr.config import SRArgs, parse_sr_args
 from ppo_sr.core import SRActorCritic, normalize_anti_goal
@@ -98,6 +98,52 @@ def train(args: SRArgs) -> Path:
     agent = SRActorCritic(
         obs_dim, n_actions, continuous=continuous, use_anti_goal=args.sr.use_anti_goal
     ).to(device)
+
+    # ------------------------------------------------------------------ BC handoff
+    # The ONLY addition Sibling Rivalry needs in order to start from a
+    # demonstration-trained policy. It runs ONCE, before the optimizer exists and
+    # before the first rollout, and touches nothing the update loop reads: no reward,
+    # no sibling pairing, no anti-goal, no advantage, no schedule. PPO-SR after this
+    # call is byte-identical to PPO-SR after an orthogonal init -- it merely starts
+    # somewhere else. `init_from: ""` (the default, inherited from `ppo.config.Args`)
+    # means this block does not execute at all, which is what keeps every existing
+    # `sr_*` run reproducible.
+    #
+    # The obs_rms restore below is duplicated from `ppo_lag/train.py`, NOT factored
+    # into a shared helper. `ppo.utils.load_init_checkpoint` does the same job, but it
+    # calls `agent.load_state_dict` on the WHOLE agent, which cannot work here -- an
+    # SRActorCritic's keys are `ac.*` plus `sr_critic.*`. Extracting the obs_rms half
+    # into a common function would mean EDITING lines inside `ppo/utils.py`, and
+    # `tests/test_ppo_sr.py::test_ppo_diff_under_ppo_is_still_purely_additive` pins
+    # `git diff -U0 -- ppo/` to zero removed lines. Duplication is the cheaper price.
+    if args.init_from:
+        ckpt = agent.load_bc(args.init_from)
+        # WHY THE STATISTICS MATTER AS MUCH AS THE WEIGHTS. On a `normalize_obs` env
+        # the observation statistics ARE part of the policy: weights fitted against one
+        # normalisation and then fed another compute a different function, with no error
+        # raised. BC's statistics come from its demonstration set; a fresh PPO-SR env
+        # starts at zero-mean/unit-variance and would hand the pretrained network inputs
+        # on a completely different scale for the first several thousand steps -- exactly
+        # while the policy is deciding what to do. Same class of bug as evaluating the
+        # SB3 oracle without `vecnormalize.pkl` (-160 -> -1300).
+        rms = ckpt.get("obs_rms")
+        if isinstance(rms, list):  # pre-share_obs_rms checkpoints stored one per env
+            rms = rms[0] if rms else None
+        wrappers = _normalize_obs_wrappers(envs)
+        if rms is not None and wrappers:
+            shared = wrappers[0].obs_rms
+            assert all(w.obs_rms is shared for w in wrappers), "call share_obs_rms first"
+            shared.mean = np.asarray(rms["mean"], dtype=np.float64).copy()
+            shared.var = np.asarray(rms["var"], dtype=np.float64).copy()
+            shared.count = float(rms["count"])
+        elif rms is None and wrappers:
+            raise ValueError(
+                f"{args.init_from} carries no obs_rms but this run normalises "
+                f"observations; the pretrained weights would be fed a different "
+                f"input distribution"
+            )
+        print(f"[ppo_sr] initialised actor from {args.init_from} "
+              f"(sr_critic fresh: the anti-goal critic has no BC counterpart)")
 
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
     rng = np.random.default_rng(args.seed)
@@ -341,6 +387,8 @@ def train(args: SRArgs) -> Path:
                 # sits at its orthogonal init. eval.py only calls act(), which is
                 # actor-only, so this is harmless there. Do not read a value out of it.
                 "critic_is_stale": agent.critic_is_stale(),
+                # Where this run started, so a run dir is self-describing.
+                "init_from": args.init_from,
             },
             run_dir / "model.pt",
         )

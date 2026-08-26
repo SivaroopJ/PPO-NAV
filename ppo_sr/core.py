@@ -171,6 +171,37 @@ class SRActorCritic(nn.Module):
         """Actor-only inference. Identical to vanilla PPO on every arm."""
         return self.ac.act(obs_np, deterministic=deterministic)
 
+    # ------------------------------------------------------------------ BC handoff
+    def load_bc(self, path: str) -> dict:
+        """Load a BC (or vanilla-PPO) checkpoint into the composed `ActorCritic`.
+
+        The pattern is `ppo_lag/core.py::load_bc` verbatim, and it is the ONLY thing
+        Sibling Rivalry needs in order to start from a demonstration-trained policy:
+        the actor is `self.ac.actor`, so a checkpoint written by `bc/train.py` -- which
+        trains an unmodified `ppo.core.ActorCritic` precisely so this stays a state_dict
+        load -- drops straight in.
+
+        `strict=True` on `self.ac`, deliberately. A non-strict load would silently
+        accept a partial match and the run would report "initialised from BC" while
+        starting from a half-random policy. It is also what makes cross-observation
+        loading impossible: a Track A checkpoint has an 8-input first layer and an
+        obstacle-aware actor does not, so the shapes disagree and this RAISES instead
+        of quietly reinterpreting one experiment's weights as another's.
+
+        `sr_critic` is NOT touched and stays at its orthogonal initialisation. That is
+        not an oversight, it is forced: under `use_anti_goal` the trained critic takes
+        `obs_dim + 2` inputs (state, goal, ANTI-goal) and no BC checkpoint contains such
+        a thing -- the anti-goal does not exist until two siblings have finished, which
+        is a property of the rollout, not of the demonstration set. So the SR arm gets
+        an ACTOR-ONLY handoff while `bc/train.py --fit-value` could give the plain-PPO
+        arm a pretrained critic too. That asymmetry is a real confound between the two
+        arms and is reported rather than absorbed; both arms use actor-only init in the
+        headline comparison so it cancels.
+        """
+        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        self.ac.load_state_dict(ckpt["state_dict"], strict=True)
+        return ckpt
+
     # ---------------------------------------------------------------- checkpointing
     def eval_compatible_state_dict(self) -> dict:
         """An `ActorCritic`-shaped state dict, so `scripts/eval.py` can load it unchanged.

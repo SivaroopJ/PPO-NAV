@@ -12,6 +12,8 @@
 PY      ?= $(CURDIR)/.venv/bin/python
 THREADS ?= 2
 NICE    ?= nice -n 10
+DEMO_EPISODES ?= 100
+BC_EPOCHS ?= 1500
 SEEDS   ?= 1 2 3
 
 export OMP_NUM_THREADS      = $(THREADS)
@@ -80,7 +82,8 @@ plot-pointmaze: ## ours vs SB3 vs random on PointMaze
 	    --title 'PointMaze UMaze (dense) — episodic return' \
 	    --out figures/pointmaze_ppo_vs_sb3.png
 
-# MuJoCo rendering needs a GL backend, and EGL here needs the GPUs VISIBLE --
+# MuJoCo rendering needs a GL backend, and EGL here needs the GPUs VISIBLE -- test-sr-bc demos-sr diversity-sr bc-sr sweep-sr-bc eval-sr-bc \
+	eval-bc-only cases-sr-bc viewer-sr summarize-sr-bc track-a
 # so these two targets deliberately undo the Makefile-wide CUDA lockout. They
 # render only; no tensor op ever touches the GPU. See GPU_NOTES.md.
 record-pointmaze: ## mp4 of the trained PointMaze policy.  make record-pointmaze CKPT='runs/PointMaze*ppo_pointmaze*1*/model.pt'
@@ -239,4 +242,63 @@ tb: ## tensorboard over all runs
 
 clean: ## remove caches (leaves runs/ and figures/ alone)
 	find . -name __pycache__ -type d -prune -exec rm -rf {} + ; rm -rf .pytest_cache
+
+# ------------------------------------------------ BC -> PPO-SR (branch PPO_SR_BC)
+# Track A: the SAME 8-d observation and the SAME mazes as the PPO-SR study above, so
+# the frozen `sr_*` results are reused as the baseline rather than retrained. The only
+# new capability is `init_from`, which loads a BC actor into SRActorCritic.
+
+test-sr-bc: ## the BC -> PPO-SR handoff spec
+	$(PY) -m pytest tests/test_ppo_sr_bc.py -q
+
+demos-sr: ## planner demonstrations for the medium and hard SR mazes
+	@for m in medium hard; do \
+	    $(PY) scripts/gen_demos.py --config configs/ppo_sr/sr_$$m'_sr.yaml' \
+	        --mode expert --episodes $(DEMO_EPISODES) --seed 100000 \
+	        --prefer-clearance 0.45 --out data/demos__sr_$$m'__expert.npz' || exit 1; \
+	done
+
+diversity-sr: ## is the demonstration set diverse, or one route jittered N times?
+	@for m in medium hard; do \
+	    $(PY) scripts/demo_diversity.py --dataset data/demos__sr_$$m'__expert.npz' \
+	        --label sr_$$m --out-json docs/diversity/sr_$$m'.json' || exit 1; \
+	done
+
+bc-sr: ## behavioural cloning onto ppo.core.ActorCritic, 3 seeds per maze
+	@for m in medium hard; do for s in 0 1 2; do \
+	    $(PY) -m bc.train --dataset data/demos__sr_$$m'__expert.npz' \
+	        --out runs/bcsr__$$m'__s'$$s/model.pt --epochs $(BC_EPOCHS) \
+	        --batch-size 256 --lr 1e-3 --val-frac 0.1 --seed $$s --quiet || exit 1; \
+	done; done
+
+sweep-sr-bc: ## BC -> PPO and BC -> PPO-SR, medium + hard, 5 seeds
+	$(PY) scripts/sweep.py --configs 'configs/ppo_sr/bcsr_*.yaml' --seeds 1 2 3 4 5 \
+	    --jobs $(JOBS) --trainer ppo_sr.train --skip-existing
+
+eval-sr-bc: ## 500-episode greedy eval of every BC-initialised run
+	$(PY) scripts/eval_sr.py --runs 'runs/*__bcsr_*__*__sr__*' --episodes 500 --seed 0
+
+eval-bc-only: ## the BC baseline itself, 0 environment steps
+	@for m in medium hard; do for s in 0 1 2; do \
+	    $(PY) scripts/eval_sr.py --checkpoint runs/bcsr__$$m'__s'$$s/model.pt \
+	        --episodes 500 --seed 0 || exit 1; \
+	done; done
+
+cases-sr-bc: ## PPO-SR vs BC -> PPO-SR, episode-matched, cases A-D
+	@for m in medium hard; do \
+	    $(PY) scripts/sr_bc_cases.py --maze $$m --episodes 200 \
+	        --out-json docs/diversity/cases_$$m.json || exit 1; \
+	done
+
+viewer-sr: ## matched rollouts -> the interactive artifact
+	@for m in medium hard; do \
+	    $(PY) scripts/rollout_sr.py --maze $$m --episodes 12 \
+	        --out artifacts/src/sr_$$m.json || exit 1; \
+	done
+	$(PY) artifacts/src/build_sr.py
+
+summarize-sr-bc: ## the Section A results table
+	$(PY) scripts/summarize_sr.py --bc
+
+track-a: demos-sr diversity-sr bc-sr sweep-sr-bc eval-sr-bc eval-bc-only summarize-sr-bc ## the whole Track A pipeline
 
