@@ -184,6 +184,18 @@ class Args:
     """CPU threads. This is a shared 16-core machine; see the Makefile header."""
     save_model: bool = True
     """save runs/<run_name>/model.pt at the end"""
+    init_from: str = ""
+    """NEW (week 3). Path to a checkpoint whose weights INITIALISE the policy,
+    instead of the orthogonal init. "" = off, and off means nothing is loaded and
+    the run is byte-identical to before this field existed.
+
+    This is the BC -> PPO handoff of week 3 Phase 3. It changes the STARTING
+    POINT of optimisation and nothing else: no loss term, no advantage, no
+    schedule, no update rule. `ppo/utils.py::load_init_checkpoint` performs the
+    load and also restores the checkpoint's observation statistics, because on a
+    `normalize_obs` env those statistics are part of the policy -- weights
+    trained against one normalisation evaluated under another describe a
+    different function, silently."""
     env: GridNavConfig = field(default_factory=GridNavConfig)
     """env kwargs, applied only when env_id starts with 'GridNav'. tyro exposes
     these as --env.size, --env.shaping, ..."""

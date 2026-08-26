@@ -35,6 +35,7 @@ from ppo.core import ActorCritic, explained_variance
 from ppo.utils import (
     Logger,
     make_vector_env,
+    load_init_checkpoint,
     obs_rms_state,
     save_checkpoint,
     setup_runtime,
@@ -58,6 +59,12 @@ def train(args: Args) -> Path:
 
     agent = ActorCritic(int(np.prod(obs_shape)), n_actions, continuous=continuous).to(device)
     # eps=1e-5, NOT torch's 1e-8 default. Detail #3 of the 37 -- it matters.
+    # WEEK 3 PHASE 3, the only PPO-side addition. Off by default (`init_from`
+    # defaults to ""), so the untouched path is byte-identical to before.
+    if args.init_from:
+        load_init_checkpoint(agent, envs, args.init_from)
+        print(f"initialised policy from {args.init_from}")
+
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
     buffer = RolloutBuffer(

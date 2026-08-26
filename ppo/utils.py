@@ -121,6 +121,7 @@ def make_env(args: Args, idx: int, run_name: str, render_mode: str | None = None
 
             env = ContinuousConstraintWrapper(env, args.cconstraint)
 
+
         if args.curriculum.enabled:
             knob = args.curriculum.knob
             target = getattr(args.env.constraint, knob)
@@ -554,6 +555,55 @@ class Logger:
         self.writer.close()
         self._ep_f.close()
         self._up_f.close()
+
+
+def load_init_checkpoint(agent, envs, path: str) -> dict:
+    """Initialise `agent` (and the env's obs statistics) from a checkpoint.
+
+    NEW IN WEEK 3, and deliberately the ONLY change on the PPO side. It runs once,
+    before the first rollout, and touches nothing the update loop reads: no loss,
+    no advantage, no schedule. PPO after this call is byte-identical to PPO after
+    an orthogonal init -- it just starts somewhere else.
+
+    Two things are restored, and the second is the one that is easy to forget:
+
+    1. `state_dict`, with **strict=True**. A non-strict load would silently accept
+       a partial match, and the run would report "initialised from BC" while
+       starting from a half-random policy.
+    2. `obs_rms`. On a `normalize_obs` env the observation statistics ARE part of
+       the policy: weights fitted against one normalisation and then fed another
+       compute a different function, with no error raised. The BC checkpoint's
+       statistics come from its demonstration set; a fresh PPO env starts from
+       zero-mean/unit-var and would hand the pretrained network inputs on a
+       completely different scale for the first several thousand steps -- exactly
+       when the policy is deciding what to do. This is the same class of bug as
+       evaluating the SB3 oracle without `vecnormalize.pkl` (-160 -> -1300).
+
+    The statistics stay RUNNING afterwards: they are a starting point, not a
+    freeze. `share_obs_rms` has already made every sub-env hold one object, so
+    writing through `wrappers[0].obs_rms` updates all of them.
+    """
+    import torch
+
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    agent.load_state_dict(ckpt["state_dict"], strict=True)
+
+    rms = ckpt.get("obs_rms")
+    if isinstance(rms, list):  # pre-share_obs_rms checkpoints stored one per env
+        rms = rms[0] if rms else None
+    wrappers = _normalize_obs_wrappers(envs)
+    if rms is not None and wrappers:
+        shared = wrappers[0].obs_rms
+        assert all(w.obs_rms is shared for w in wrappers), "call share_obs_rms first"
+        shared.mean = np.asarray(rms["mean"], dtype=np.float64).copy()
+        shared.var = np.asarray(rms["var"], dtype=np.float64).copy()
+        shared.count = float(rms["count"])
+    elif rms is None and wrappers:
+        raise ValueError(
+            f"{path} carries no obs_rms but this run normalises observations; "
+            f"the pretrained weights would be fed a different input distribution"
+        )
+    return ckpt
 
 
 def save_checkpoint(path: Path, agent, args: Args, global_step: int, obs_rms=None) -> None:
