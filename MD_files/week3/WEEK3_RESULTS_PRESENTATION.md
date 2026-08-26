@@ -72,7 +72,7 @@ The standard recipe, and the one we ran first:
 
 **The world, and 50 evaluation episodes on it** (green = success, red = collision):
 
-![Baseline environment and trajectories, N=3](../../../rl-robot-navigation/results/figures/trajectories/e1/trajectories_overview_obs3_spd1.0.png)
+![Baseline environment and trajectories, N=3](../../figures/baseline/traj_overview_obs3.png)
 
 A 10 × 10 arena, five fixed rectangles, N circular obstacles drifting and bouncing,
 a random start and a random goal every episode.
@@ -93,7 +93,7 @@ avoidance, PPO, curriculum, static *and* moving obstacles.
 | N = 6 *(training condition)* | 72.0 % | 28.0 % |
 | N = 10 | 67.0 % | 33.0 % |
 
-![E1 — effect of obstacle density](../../../rl-robot-navigation/results/figures/e1_metrics.png)
+![E1 — effect of obstacle density](../../figures/baseline/e1_metrics.png)
 
 Note the right-hand panel: **episode length is flat at ~5 steps** across every
 density. The agent is not compensating for crowding by slowing down or detouring —
@@ -121,7 +121,7 @@ an obstacle at all, how many there are matters far more than how fast they move.
 | 12 / 2.0 | 55.5 % |
 | 15 / 0.3 | 60.5 % |
 
-![E3 — generalization to unseen configurations](../../../rl-robot-navigation/results/figures/e3_metrics.png)
+![E3 — generalization to unseen configurations](../../figures/baseline/e3_metrics.png)
 
 *Presenter note: ignore the dashed "training config baseline (8%)" line on that
 plot — it is a stale annotation. The actual training configuration (N=6, speed 1.0)
@@ -134,7 +134,7 @@ scores 72 %.*
 | With reward shaping | **72.0 %** |
 | Without reward shaping | 29.5 % |
 
-![E4 — reward shaping ablation](../../../rl-robot-navigation/results/figures/e4_metrics.png)
+![E4 — reward shaping ablation](../../figures/baseline/e4_metrics.png)
 
 A **42.5 pp** gap from the shaping terms alone — same architecture, same budget,
 same curriculum. This is the single most important number on the baseline slide,
@@ -154,14 +154,14 @@ obstacle count differs:
 
 | N = 3 → 45 success / 5 collision | N = 10 → 37 success / 13 collision |
 |---|---|
-| ![N=3](../../../rl-robot-navigation/results/figures/trajectories/e1/trajectories_overview_obs3_spd1.0.png) | ![N=10](../../../rl-robot-navigation/results/figures/trajectories/e1/trajectories_overview_obs10_spd1.0.png) |
+| ![N=3](../../figures/baseline/traj_overview_obs3.png) | ![N=10](../../figures/baseline/traj_overview_obs10.png) |
 
 The routes barely change. What changes is how often a drifting obstacle lands on
 one of them.
 
 A single collision episode at N=10 shows the dominant failure directly:
 
-![Collision episode at N=10](../../../rl-robot-navigation/results/figures/trajectories/e1/trajectory_collision_obs10_spd1.0.png)
+![Collision episode at N=10](../../figures/baseline/traj_collision_obs10.png)
 
 > 📌 **Takeaway.** PPO + local LiDAR **does** solve continuous 2D obstacle
 > navigation, given a useful dense reward. Performance decays smoothly with
@@ -203,7 +203,7 @@ plots, since those are what the audience can see.)*
 The training curves make the short-horizon point visually — the whole ladder is
 resolved in a few million steps because each episode is a handful of decisions:
 
-![E1 training curves](../../../rl-robot-navigation/results/figures/e1_training_curves.png)
+![E1 training curves](../../figures/baseline/e1_training_curves.png)
 
 ---
 
@@ -625,23 +625,23 @@ Concretely, ranked:
 | §13 Track B | `ppo-nav/docs/ppo_sr_bc_results_b.md` |
 | §15 bugs | `ppo-nav/docs/ppo_sr_bc.md` §3, §11, §15; `WEEK3_CONTINUOUS_NAVIGATION_RESULTS.md` §6.1 |
 
-**Baseline figures used above** (`../../../rl-robot-navigation/results/figures/`):
-`e1_metrics.png`, `e3_metrics.png`, `e4_metrics.png`, `e1_training_curves.png`,
-`trajectories/e1/trajectories_overview_obs{3,10}_spd1.0.png`,
-`trajectories/e1/trajectory_collision_obs10_spd1.0.png`.
+**Baseline figures used above** are copied into this repository at
+`figures/baseline/`: `e1_metrics.png`, `e3_metrics.png`, `e4_metrics.png`,
+`e1_training_curves.png`, `traj_overview_obs3.png`, `traj_overview_obs10.png`,
+`traj_collision_obs10.png`.
 
-**Also available if a question demands it:** `e2_metrics.png` (speed),
-`e4_training_curves.png`, `all_eval_curves.png`, and the full
-`trajectories/e{1,2,3,4}/` set — success / collision / overview for every
-configuration, including the hardest cases `obs12_spd2` and `obs15_spd0.3`.
+**Not copied, but available if a question demands it** — from the baseline
+checkout's `results/figures/`: `e2_metrics.png` (speed), `e4_training_curves.png`,
+`all_eval_curves.png`, and the full `trajectories/e{1,2,3,4}/` set — success /
+collision / overview for every configuration, including the hardest cases
+`obs12_spd2` and `obs15_spd0.3`.
 
 **Week 3 figures to drop in** (`../../figures/`): `ppo_sr_curves.png`,
 `ppo_sr_trajectories_hard.png`, `sr_bc_cases_hard_s4.png`,
 `ppo_sr_test_mazes.png`, `bc_summary.png`.
 
-> This file lives in `ppo-nav/MD_files/week3/`, and images are referenced by
-> **relative path** (`../../../rl-robot-navigation/...`), so they resolve only
-> while `ppo-nav/` and `rl-robot-navigation/` stay siblings and this file stays
-> put. The baseline figures are **not** tracked in this repository — they live in
-> the other checkout. If you export this deck, or hand it to someone without that
-> checkout, copy the figure tree alongside it or the baseline images will break.
+> Every image in this deck is tracked in this repository — the Week 3 figures in
+> `figures/`, the baseline figures in `figures/baseline/` — and referenced by
+> relative path from `MD_files/week3/`. A fresh clone renders the whole thing with
+> no other checkout present. Moving this file to a different directory is the one
+> thing that breaks the links.
