@@ -1,0 +1,44 @@
+{
+  "maze": "hard",
+  "episodes": 200,
+  "eval_seed": 0,
+  "train_seed": 1,
+  "case_counts": {
+    "B": 106,
+    "D": 94
+  },
+  "case_fractions": {
+    "B": 0.53,
+    "D": 0.47
+  },
+  "ppo_sr": {
+    "success": 1.0,
+    "n_contact": 51.345,
+    "min_clear": 0.07078317423175727,
+    "steps": 131.66,
+    "path": 6.57974134343124
+  },
+  "bc_ppo_sr": {
+    "success": 0.53,
+    "n_contact": 137.125,
+    "min_clear": 0.07835905652610496,
+    "steps": 193.68,
+    "path": 8.029448601765557
+  },
+  "examples": {
+    "B": [
+      0,
+      1,
+      2,
+      4,
+      9
+    ],
+    "D": [
+      3,
+      5,
+      6,
+      7,
+      8
+    ]
+  }
+}

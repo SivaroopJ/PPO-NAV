@@ -1,0 +1,195 @@
+{
+  "dataset": "PointMaze_Large-v3",
+  "generator": "planner:expert",
+  "n_episodes": 100,
+  "n_transitions": 11960,
+  "start_positions": {
+    "n_distinct_cells": 2,
+    "jitter_box_bins_occupied": 63,
+    "jitter_box_bins_available": 100,
+    "jitter_frac_covered": 0.63,
+    "spread_xy": [
+      0.48290419578552246,
+      0.4968344569206238
+    ]
+  },
+  "goal_positions": {
+    "n_distinct_cells": 2,
+    "jitter_box_bins_occupied": 65,
+    "jitter_box_bins_available": 100,
+    "jitter_frac_covered": 0.65,
+    "spread_xy": [
+      0.4834778308868408,
+      0.4949868321418762
+    ]
+  },
+  "trajectory_length": {
+    "min": 104.0,
+    "q25": 116.0,
+    "median": 120.0,
+    "q75": 123.25,
+    "max": 146.0,
+    "std": 6.228964600958975
+  },
+  "state_coverage": {
+    "bin_size": 0.1,
+    "n_bins_visited": 305,
+    "n_free_bins": 1216,
+    "frac_free_area_visited": 0.24671052631578946,
+    "visits_per_visited_bin": 39.21311475409836
+  },
+  "action_distribution": {
+    "mean_abs": [
+      0.9685839414596558,
+      0.634157657623291
+    ],
+    "saturation_fraction": 0.7253344481605352,
+    "both_axes_saturated_fraction": 0.4664715719063545,
+    "hist_16x16_occupied_bins": 86
+  },
+  "min_clearance_distribution": {
+    "mean_episode_min": 0.09785573288798333,
+    "median_episode_min": 0.09905398637056351,
+    "min_episode_min": 0.06499691307544708,
+    "frac_episodes_below_ball_contact": 0.81,
+    "deciles": [
+      0.06499691307544708,
+      0.06842318996787071,
+      0.07089904099702835,
+      0.08587518408894539,
+      0.08840164691209793,
+      0.09905398637056351,
+      0.10228243321180344,
+      0.10274889841675758,
+      0.10318513959646225,
+      0.14384104311466217,
+      0.15731441974639893
+    ]
+  },
+  "shape_diversity": {
+    "n": 100,
+    "pca_dims_95": 3,
+    "pca_top5_var_ratio": [
+      0.7716,
+      0.1613,
+      0.0432,
+      0.0142,
+      0.0057
+    ],
+    "n_clusters": 3,
+    "cluster_eps": 0.15,
+    "mean_pairwise_dist": 0.3760917312039098,
+    "max_pairwise_dist": 1.5472551801520553
+  },
+  "saturation_curve": [
+    {
+      "n_episodes": 10,
+      "coverage": {
+        "bin_size": 0.1,
+        "n_bins_visited": 145,
+        "n_free_bins": 1216,
+        "frac_free_area_visited": 0.11677631578947369,
+        "visits_per_visited_bin": 8.206896551724139
+      },
+      "shape": {
+        "n": 10,
+        "pca_dims_95": 1,
+        "pca_top5_var_ratio": [
+          0.954,
+          0.0368,
+          0.0072,
+          0.0011,
+          0.0007
+        ],
+        "n_clusters": 3,
+        "cluster_eps": 0.15,
+        "mean_pairwise_dist": 0.4909162092548975,
+        "max_pairwise_dist": 0.87652642844793
+      }
+    },
+    {
+      "n_episodes": 25,
+      "coverage": {
+        "bin_size": 0.1,
+        "n_bins_visited": 260,
+        "n_free_bins": 1216,
+        "frac_free_area_visited": 0.21134868421052633,
+        "visits_per_visited_bin": 11.46923076923077
+      },
+      "shape": {
+        "n": 25,
+        "pca_dims_95": 3,
+        "pca_top5_var_ratio": [
+          0.7339,
+          0.2154,
+          0.0362,
+          0.0099,
+          0.0028
+        ],
+        "n_clusters": 4,
+        "cluster_eps": 0.15,
+        "mean_pairwise_dist": 0.47104407914412605,
+        "max_pairwise_dist": 1.5028649121349447
+      }
+    },
+    {
+      "n_episodes": 50,
+      "coverage": {
+        "bin_size": 0.1,
+        "n_bins_visited": 290,
+        "n_free_bins": 1216,
+        "frac_free_area_visited": 0.23601973684210525,
+        "visits_per_visited_bin": 20.486206896551725
+      },
+      "shape": {
+        "n": 50,
+        "pca_dims_95": 2,
+        "pca_top5_var_ratio": [
+          0.7837,
+          0.167,
+          0.032,
+          0.0105,
+          0.0037
+        ],
+        "n_clusters": 3,
+        "cluster_eps": 0.15,
+        "mean_pairwise_dist": 0.47384557844260095,
+        "max_pairwise_dist": 1.5085389409187737
+      }
+    },
+    {
+      "n_episodes": 100,
+      "coverage": {
+        "bin_size": 0.1,
+        "n_bins_visited": 305,
+        "n_free_bins": 1216,
+        "frac_free_area_visited": 0.24671052631578946,
+        "visits_per_visited_bin": 39.21311475409836
+      },
+      "shape": {
+        "n": 100,
+        "pca_dims_95": 3,
+        "pca_top5_var_ratio": [
+          0.7716,
+          0.1613,
+          0.0432,
+          0.0142,
+          0.0057
+        ],
+        "n_clusters": 3,
+        "cluster_eps": 0.15,
+        "mean_pairwise_dist": 0.3760917312039098,
+        "max_pairwise_dist": 1.5472551801520553
+      }
+    }
+  ],
+  "exact_replay": {
+    "replayed_episodes": 100,
+    "max_start_drift": 0.0,
+    "replay_success_rate": 1.0,
+    "collision_step_rate_mujoco": 0.012290969899665553,
+    "collision_episode_rate_mujoco": 0.81,
+    "mean_contacts_per_episode": 1.47
+  },
+  "label": "sr_medium"
+}
